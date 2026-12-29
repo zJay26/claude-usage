@@ -26,7 +26,17 @@ https://github.com/user-attachments/assets/dab89dea-d465-4c4b-8062-990a3a592830
 
 [亲手试用在线 Demo](https://zjay26.github.io/claude-usage/) · [高清演示视频](docs/media/claude-usage-demo-zh.mp4) · [宣传片](docs/media/claude-usage-promo-zh.mp4)（[竖屏版](docs/media/claude-usage-promo-zh-vertical.mp4)） · [录制说明](docs/media/README.md)
 
-> 约 107 秒、14 个展示环节，直接录制当前界面，使用合成数据，按原速播放。光标平滑移动、搜索逐字输入，关键画面留有阅读停顿。在线 Demo 不读取本机文件、不设 Cookie，也不采集使用数据。
+> 约 107 秒、14 个展示环节，录制自 v0.1 系列界面，使用合成数据，按原速播放。光标平滑移动、搜索逐字输入，关键画面留有阅读停顿。在线 Demo 不读取本机文件、不设 Cookie，也不采集使用数据。
+
+## v0.2.0 · 从用量到任务成本
+
+打开[分析页演示](https://zjay26.github.io/claude-usage/?lang=zh-CN#analytics)，或在本机「明细」里点「任务分析」。选择一个任务后，可以分开查看主会话与子任务的自身费用、含下级费用，以及一次请求内各次迭代的输入、缓存、输出和费用。比较模型、速度、模型与速度组合、迭代类型或任务时，页面会标出未定价部分。
+
+异常面板以此前 7 个自然日里的活跃日为基线。点击柱形可定位日期，点击贡献最大的任务可追查请求。用量突增、缓存命中率下降、Fast 占比或子任务占比上升都有独立规则。增量来自同一批记录的不同切面，不能相加，也不能仅凭相关性判断原因。
+
+[![合成数据演示的任务成本、异常与模型比较](docs/images/analytics.png)](https://zjay26.github.io/claude-usage/?lang=zh-CN#analytics)
+
+[更新说明](docs/releases/v0.2.0.md) · [性能实测与复现](docs/performance.md) · [统一价格库](internal/pricing/catalog.json)
 
 ## 快速开始
 
@@ -140,11 +150,13 @@ chmod +x claude-usage
 
 Dashboard 提供概览、每日月历、小时下钻、分钟范围、模型/项目/任务统计、任务树、搜索、组合筛选、JSON/CSV 导出、中英双语、明暗主题、字体与密度设置及移动端布局。
 
+**重建前请核对改写过的文件。** 新版会在临时数据库中重放日志并校验，再通过一次事务替换统计。已标记为改写或截断的文件经用户批准后可能减少历史用量。其他来源缺失、读取失败、数据冲突或账本在重建期间变化时会中止替换。正常升级不需要重建。
+
 ### 费用含义
 
-费用是**按当前公开 API 单价计算的 Token 等价估算**，不是订阅扣额或真实账单，也不追溯历史价格。内置官方价格核验日期为 **2026-09-23**，包含 Opus 5.5、Sonnet 5 等型号。
+费用是**按当前公开 API 单价计算的 Token 等价估算**，不是订阅扣额或真实账单，也不追溯历史价格。内置官方价格核验日期为 **2026-12-29**，包含 Opus 5.6、Sonnet 5.6、Haiku 5.5 等型号。
 
-普通输入、缓存读取、两种缓存写入和输出分别计价，金额采用整数纳美元。明确的 Fast 标记使用适用的官方 Fast 规则；未知模型、未知缓存期限和不适用的旧长上下文价格保留 Token，并显示未定价原因及覆盖率。新版完整上下文按当前标准单价；Sonnet 4/4.5 超过 200K 的旧上下文档位不沿用历史价格。
+普通输入、缓存读取、两种缓存写入和输出分别计价，金额采用整数纳美元。明确的 Fast 标记使用适用的官方 Fast 规则；未知模型、未知缓存期限和不适用的旧长上下文价格保留 Token，并显示未定价原因及覆盖率。Haiku 5.5 按单次迭代判断输入是否超过 100,000 Token，含缓存读取和写入。Sonnet 4/4.5 超过 200K 的旧上下文档位不沿用历史价格。
 
 可以为未知 Claude 名称填写本机单价或映射到内置型号。价格修改在查询时生效，不改写日志或重新入账。
 
@@ -180,9 +192,11 @@ CLAUDE_USAGE_BIN=./claude-usage npm test
 
 Windows 设置 `$env:CLAUDE_USAGE_BIN` 后运行 `npm test`。先构建程序，避免把首次编译耗时误判为浏览器启动失败。`npm run build:icons` 从统一 SVG 导出浏览器、触摸与 README 图标；`npm run build:demo` 生成纯合成数据演示；安装 FFmpeg 后，`npm run capture:media` 可重录中英双语 GIF、MP4、截图与逐章验收记录，`npm run capture:promo` 可重新生成宣传片，`npm run capture:screenshots` 单独生成截图。`scripts/build.sh` / `scripts/build.ps1` 构建六个平台资产；CI 运行 Linux race 检查及 macOS 原生服务生命周期验证。
 
-保留 `/api/v1`：`status`、`summary`、`timeseries`、`breakdown`、`dimensions`、`sessions`、`session-tree`、`session-estimates`、`cost-estimate`、`export`、`pricing`、`pricing/overrides`、`rescan`、`updates`。新增 `GET/PUT /api/v1/sources`。筛选可重复传入 `home=...`，另支持 `since`、`until`、`date`、`model`、`project`、`source`、`agent_type`、`mode`、`session_id` 和 `q`。
+保留 `/api/v1`：`status`、`summary`、`timeseries`、`breakdown`、`dimensions`、`sessions`、`session-tree`、`analytics`、`session-estimates`、`cost-estimate`、`export`、`pricing`、`pricing/overrides`、`rescan`、`updates`。新增 `GET/PUT /api/v1/sources`。筛选可重复传入 `home=...`，另支持 `since`、`until`、`date`、`model`、`project`、`source`、`agent_type`、`mode`、`session_id` 和 `q`。
 
 Dashboard 费用使用 `cost_basis=claude_fast_weighted`；兼容的 Standard 对比口径为 `current_standard_api_text_token_prices`。JSON 导出包含缓存期限、迭代类别和来源列表；CSV 提供对应平面列，导出不写入估算金额。详见 [计量设计](docs/accounting.md) 和 [验证说明](docs/validation.md)。
+
+分析 API 使用 `GET /api/v1/analytics`。指定 `task` 可定位整个任务树，`offset` 和 `events_offset` 分别控制任务列表和事件列表。导出接口也接受 `task`，会保持当前筛选范围。
 
 ## 来源与许可
 

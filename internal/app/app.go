@@ -32,7 +32,7 @@ import (
 )
 
 var (
-	Version   = "0.1.2-dev"
+	Version   = "0.2.0"
 	Commit    = "dev"
 	BuildDate = "unknown"
 )

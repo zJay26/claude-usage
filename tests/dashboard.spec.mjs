@@ -957,3 +957,146 @@ test("source settings, mirrored source union and exports remain consistent", asy
     await rm(mirror,{recursive:true,force:true});
   }
 });
+
+test.describe("analytics", () => {
+  const root = "accounting-fixture";
+  const title = "为订单系统增加退款核验 <img src=x onerror=alert(1)>";
+  const childID = root + "/agent:review";
+  const project = "/synthetic/analytics";
+  test.beforeAll(async ({ request }) => {
+    const dir = path.join(claudeHomeDir, "projects", "analytics");
+    await mkdir(path.join(dir, root, "subagents"), { recursive: true });
+    const record = (id, daysAgo, usage, model = "claude-opus-5-5") => ({
+      type: "assistant",
+      sessionId: root,
+      requestId: id,
+      cwd: project,
+      timestamp: new Date(Date.now() - daysAgo * 86400000).toISOString(),
+      message: { id, model, usage, stop_reason: "end_turn", content: "private-test-body" },
+    });
+    const rows = [{ type: "custom-title", sessionId: root, customTitle: title }];
+    for (let i = 1; i <= 7; i++)
+      rows.push(
+        record("previous-" + i, i, {
+          input_tokens: 2000,
+          cache_read_input_tokens: 8000,
+          output_tokens: 500,
+          speed: "standard",
+        }),
+      );
+    rows.push(record("recent", 0, { input_tokens: 4000, output_tokens: 600, speed: "standard" }));
+    const parts = Array.from({ length: 33 }, (_, i) => ({
+      type: i % 2 ? "compaction" : "message",
+      input_tokens: 2000,
+      cache_read_input_tokens: 50,
+      cache_creation_input_tokens: 140,
+      cache_creation: { ephemeral_5m_input_tokens: 40, ephemeral_1h_input_tokens: 100 },
+      output_tokens: 200,
+      output_tokens_details: { thinking_tokens: 100 },
+      speed: "fast",
+      service_tier: "priority",
+    }));
+    await writeFile(path.join(dir, root + ".jsonl"), rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    await writeFile(
+      path.join(dir, root, "subagents", "agent-review.jsonl"),
+      JSON.stringify(
+        record("iterations", 0, { input_tokens: 900000, iterations: parts }, "claude-opus-5-6"),
+      ) + "\n",
+    );
+    const scan = await request.post(baseURL + "/api/v1/rescan", { data: { rebuild: false } });
+    expect(scan.ok()).toBeTruthy();
+  });
+
+  test("task costs, anomaly evidence, scoped exports and cross-page request totals agree", async ({
+    page,
+  }, testInfo) => {
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(dashboardURL + "#analytics");
+    await expect(page.locator(".an-score")).toBeVisible();
+    await page.locator('[data-an-range="today"]').click();
+    await expect(page.locator('[data-an-range="today"]')).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator(".an-insights")).toContainText("用量突增");
+    await expect(page.locator(".an-insights")).toContainText("缓存命中率下降");
+    await expect(page.locator(".an-insights")).toContainText("加速占比上升");
+    await expect(page.locator(".an-insights")).toContainText("子任务占比上升");
+    await page.locator(".an-tasks [data-an-task=" + root + "]").click();
+    await expect(page.locator("#an-heading")).toHaveText(title);
+    await expect(page.locator("#view-analytics img")).toHaveCount(0);
+    await expect(page.locator(".an-tasks .an-task")).toHaveCount(2);
+    for (const dimension of ["models", "roles", "iterations", "strategies", "modes"]) {
+      await page.selectOption('[data-an-choice="compare"]', dimension);
+      await expect(page.locator(".an-comparison table")).toBeVisible();
+    }
+    await expect(page.locator(".an-event")).toHaveCount(30);
+    await page.locator(".an-event").filter({ hasText: "claude-opus-5-6" }).first().locator("summary").click();
+    const evidence = page.locator(".an-event[open]");
+    await expect(evidence).toContainText("33 条");
+    await expect(evidence).toContainText("78,870");
+    await expect(evidence).toContainText("priority");
+    await expect(evidence).toContainText("写入 1 小时");
+    await expect(page.locator("body")).not.toContainText("private-test-body");
+    await page.locator('[data-an-events="30"]').click();
+    await expect(page.locator(".an-event")).toHaveCount(4);
+    await page.locator("[data-an-bar]").first().click();
+    await expect(page.locator(".an-event[open]")).toHaveCount(1);
+    await page.locator("#exportButton").click();
+    const download = await page.locator("#exportJson").getAttribute("href");
+    expect(new URL(download, baseURL).searchParams.get("task")).toBe(root);
+    const events = await (await page.request.get(new URL(download, baseURL).href)).json();
+    expect(events).toHaveLength(34);
+    expect(events.reduce((n, e) => n + e.usage.total, 0)).toBe(83470);
+    expect(new Set(events.map((e) => e.session_id))).toEqual(new Set([root, childID]));
+    const csv = await (
+      await page.request.get(new URL(await page.locator("#exportCsv").getAttribute("href"), baseURL).href)
+    ).text();
+    expect(csv.trim().split("\n")).toHaveLength(35);
+    expect(csv).not.toContain("private-test-body");
+    await page.locator("#exportDialog [data-close]").click();
+    await page.locator("[data-an-back]").click();
+    await expect(page.locator("#an-heading")).toHaveText("任务与成本分析");
+    await page.screenshot({ path: testInfo.outputPath("analytics-zh.png"), fullPage: true });
+    expect(errors).toEqual([]);
+  });
+
+  test("session drill-down, narrow layouts, dark theme and keyboard navigation", async ({
+    page,
+  }, testInfo) => {
+    await page.goto(baseURL + "/?lang=en#details");
+    await page.locator('[data-analyze-task="' + childID + '"]').click();
+    await expect(page.locator("#tab-analytics")).toBeFocused();
+    await expect(page.locator("#an-heading")).toHaveText(title);
+    await page.locator("#themeButton").click();
+    for (const width of [320, 390, 768, 1024, 1280]) {
+      await page.setViewportSize({ width, height: 890 });
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth - innerWidth),
+      ).toBeLessThanOrEqual(1);
+      if (width === 390) await page.screenshot({ path: testInfo.outputPath("analytics-mobile.png") });
+    }
+    await page.locator("#tab-analytics").focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(page.locator("#tab-overview")).toBeFocused();
+  });
+
+  test("failed price book load cannot erase overrides, retry restores controls and search", async ({
+    page,
+  }) => {
+    await page.goto(dashboardURL);
+    await page.route("**/api/v1/pricing", (route) => route.fulfill({ status: 503, body: "offline" }), {
+      times: 1,
+    });
+    await page.locator("#pricingButton").click();
+    await expect(page.locator("#pricingMeta")).toContainText("offline");
+    for (const id of ["savePricing", "newOverrideModel", "addOverride", "priceSearch"])
+      await expect(page.locator("#" + id)).toBeDisabled();
+    await page.locator("#pricingDialog .dialog-close").click();
+    await expect(page.locator("#pricingDialog")).toBeHidden();
+    await page.locator("#pricingButton").click();
+    await expect(page.locator("#savePricing")).toBeEnabled();
+    await page.locator(".catalog-disclosure summary").click();
+    await page.locator("#priceSearch").fill("haiku-5-5");
+    await expect(page.locator("#pricingCatalog .catalog-row:not(.header)")).toHaveCount(1);
+    await expect(page.locator("#pricingCatalog")).toContainText("×5");
+  });
+});

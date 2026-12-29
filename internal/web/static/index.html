@@ -11,6 +11,7 @@
   <link rel="icon" type="image/svg+xml" sizes="any" href="/icon.svg">
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/analytics.css">
 </head>
 <body>
   <a class="skip-link" href="#mainContent" data-i18n="skip.main">跳到主要内容</a>
@@ -26,6 +27,7 @@
         <button id="tab-overview" class="nav-tab pressable active" type="button" role="tab" aria-selected="true" aria-controls="view-overview" tabindex="0" data-view="overview" data-i18n="nav.overview">概览</button>
         <button id="tab-daily" class="nav-tab pressable" type="button" role="tab" aria-selected="false" aria-controls="view-daily" tabindex="-1" data-view="daily" data-i18n="nav.daily">每日</button>
         <button id="tab-details" class="nav-tab pressable" type="button" role="tab" aria-selected="false" aria-controls="view-details" tabindex="-1" data-view="details" data-i18n="nav.details">明细</button>
+        <button id="tab-analytics" class="nav-tab pressable" type="button" role="tab" aria-selected="false" aria-controls="view-analytics" tabindex="-1" data-view="analytics" data-i18n="nav.analytics">分析</button>
       </nav>
 
       <div class="top-actions">
@@ -295,6 +297,8 @@
       </section>
     </section>
 
+    <section class="view-panel" id="view-analytics" role="tabpanel" aria-labelledby="tab-analytics" data-view-panel="analytics" hidden></section>
+
     <footer><span data-i18n="footer.summary">本机 Session JSONL · API 等价成本并非账单 · 仅监听 127.0.0.1</span><div class="footer-updates"><span id="measurementTimezone"></span>
         <span id="versionLabel"></span><button class="text-button pressable" id="sourcesButton" type="button" data-i18n="sources.title">日志来源</button><button class="text-button pressable" id="updateButton" type="button" aria-haspopup="dialog" aria-controls="updateDialog" data-i18n="update.title">软件更新</button></div></footer>
   </main>
@@ -416,7 +420,7 @@
       <div class="pricing-meta" id="pricingMeta" data-i18n="pricing.loading">正在读取本机定价…</div>
       <div class="override-toolbar"><label for="newOverrideModel" data-i18n="pricing.addOverride">新增模型覆写</label><div><input id="newOverrideModel" autocomplete="off" placeholder="例如 claude-custom" data-i18n-placeholder="pricing.placeholder"><button class="action-button quiet pressable" id="addOverride" type="button" data-i18n="action.add">添加</button></div></div>
       <div class="override-list" id="pricingOverrideList"></div>
-      <details class="catalog-disclosure"><summary data-i18n="pricing.catalog">查看内置 Standard 价格</summary><div class="catalog-table" id="pricingCatalog"></div></details>
+      <details class="catalog-disclosure"><summary data-i18n="pricing.catalog">查看内置 Standard 价格</summary><label class="catalog-search"><span data-i18n="pricing.search">搜索模型或别名</span><input type="search" id="priceSearch" autocomplete="off" disabled></label><div class="catalog-table" id="pricingCatalog"></div></details>
       <div class="dialog-actions"><button class="action-button quiet pressable" type="button" data-close data-i18n="action.cancel">取消</button><button class="action-button primary pressable" id="savePricing" type="button" data-i18n="pricing.save">保存并重新估算</button></div>
     </div>
   </dialog>
@@ -425,6 +429,7 @@
     <div class="dialog-frame">
       <div class="dialog-head"><h2 id="exportTitle" data-i18n="export.title">导出当前筛选</h2><button class="dialog-close pressable" type="button" data-close aria-label="关闭导出" data-i18n-aria-label="action.closeExport">×</button></div>
       <p class="dialog-intro" data-i18n="export.intro">逐事件导出包含本机项目路径与 Thread 标题，不包含任何对话内容。费用估算不会写入导出文件。</p>
+      <p class="dialog-intro" id="exportScope"></p>
       <div class="dialog-actions"><a class="action-button quiet pressable" id="exportJson" download data-i18n="export.json">下载 JSON</a><a class="action-button primary pressable" id="exportCsv" download data-i18n="export.csv">下载 CSV</a></div>
     </div>
   </dialog>
@@ -432,7 +437,7 @@
   <dialog class="modal-dialog" id="rebuildDialog" aria-labelledby="rebuildTitle">
     <div class="dialog-frame">
       <div class="dialog-head"><h2 id="rebuildTitle" data-i18n="rebuild.title">需要重建统计数据</h2><button class="dialog-close pressable" type="button" data-close aria-label="关闭重建确认" data-i18n-aria-label="action.closeRebuild">×</button></div>
-      <p class="dialog-intro" data-i18n="rebuild.intro">检测到本地 JSONL 历史发生变化。重建会先清空当前派生统计，再仅从当前仍存在的 JSONL 重新计算；已删除的 JSONL 数据可能从统计中消失。</p>
+      <p class="dialog-intro" data-i18n="rebuild.intro">先在临时数据库中重放日志，校验通过后才会替换现有统计。请确认已改写或截断的文件内容正确，批准后这些文件中已移除的用量可能减少。缺少历史记录、读取失败或并发写入会中止重建。</p>
       <p class="dialog-intro" id="rebuildDetail"></p>
       <div class="dialog-actions"><button class="action-button quiet pressable" type="button" data-close data-i18n="rebuild.keep">保留现有统计</button><button class="action-button primary pressable" id="confirmRebuild" type="button" data-i18n="rebuild.confirm">同意并重建</button></div>
     </div>
@@ -447,6 +452,7 @@
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
   <script src="/i18n.js"></script>
+  <script src="/analytics.js" defer></script>
   <script src="/app.js" defer></script>
   <script src="/updates.js" defer></script>
 </body>

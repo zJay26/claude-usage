@@ -77,10 +77,19 @@ func (s *Scanner) Scan(ctx context.Context, homes []string, rebuild bool) (resul
 	result.Homes = len(homes)
 	var firstErr error
 	if rebuild {
-		if err = s.Store.ResetHistorical(ctx); err != nil {
-			return
+		err = s.Store.Rebuild(ctx, func(candidate *store.Store) error {
+			shadow := Scanner{Store: candidate, MaxRelevantRecord: s.MaxRelevantRecord, Now: s.Now}
+			var replayErr error
+			result, replayErr = shadow.Scan(ctx, homes, false)
+			return replayErr
+		})
+		if err != nil {
+			result.EventsInserted = 0
+			result.Corrections = 0
 		}
-	} else if why, required, e := s.Store.HistoricalRebuildReason(ctx); e != nil {
+		return
+	}
+	if why, required, e := s.Store.HistoricalRebuildReason(ctx); e != nil {
 		return result, e
 	} else if required && os.Getenv("CLAUDE_USAGE_SCAN_WORKER") == "" {
 		// Keep reporting pending approval while independent healthy files can
@@ -116,6 +125,13 @@ func (s *Scanner) Scan(ctx context.Context, homes []string, rebuild bool) (resul
 			continue
 		}
 		d := DiscoverHome(ctx, home)
+		if err = ctx.Err(); err != nil {
+			return
+		}
+		stamps, e := s.Store.FileStamps(ctx, home)
+		if e != nil {
+			return result, e
+		}
 		var sourceErr error
 		if d.Warning != "" {
 			sourceErr = errors.New(d.Warning)
@@ -128,6 +144,14 @@ func (s *Scanner) Scan(ctx context.Context, homes []string, rebuild bool) (resul
 			seen[pathKey(file)] = true
 			count++
 			result.Files++
+			if err = ctx.Err(); err != nil {
+				return
+			}
+			if stamp, ok := stamps[file]; ok {
+				if info, statErr := os.Stat(file); statErr == nil && info.Size() == stamp.Size && info.ModTime().UnixNano() == stamp.ModifiedNanos {
+					continue
+				}
+			}
 			var part ScanResult
 			e = s.Store.Ingest(ctx, func(tx *store.Store) error { return s.scanFile(ctx, tx, home, file, &part) })
 			if e != nil {
@@ -200,12 +224,18 @@ func (s *Scanner) scanFile(ctx context.Context, tx *store.Store, home, path stri
 	}
 	c.Path, c.ClaudeHome = path, home
 	r := bufio.NewReaderSize(io.LimitReader(f, info.Size()-c.Offset), 64<<10)
+	// A transcript can contain thousands of request snapshots for one
+	// session. Coalesce their metadata in this same file transaction.
+	pending := make(sessionBatch)
 	for {
 		if err = ctx.Err(); err != nil {
 			return err
 		}
 		data, n, complete, e := readProjectedRecord(r, s.MaxRelevantRecord)
 		if !complete {
+			if e != nil && !errors.Is(e, io.EOF) {
+				return e
+			}
 			break
 		}
 		c.Offset += n
@@ -225,9 +255,12 @@ func (s *Scanner) scanFile(ctx context.Context, tx *store.Store, home, path stri
 			}
 			continue
 		}
-		if err = s.record(ctx, tx, record, home, path, result); err != nil {
+		if err = s.record(ctx, tx, record, home, path, result, pending); err != nil {
 			return err
 		}
+	}
+	if err = pending.flush(ctx, tx); err != nil {
+		return err
 	}
 	c.Size, c.ModifiedNanos = info.Size(), info.ModTime().UnixNano()
 	c.PrefixHash, err = hashFilePrefix(path, c.Offset)
@@ -274,7 +307,13 @@ func (u *rawUsage) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	*u = rawUsage(decoded)
-	u.present = counts.Input != nil || counts.Output != nil || counts.Read != nil || counts.Write != nil
+	if counts.Write == nil && u.Cache != nil {
+		if u.Cache.Five < 0 || u.Cache.Hour < 0 || u.Cache.Five > math.MaxInt64-u.Cache.Hour {
+			return errors.New("invalid cache creation counters")
+		}
+		u.Write = u.Cache.Five + u.Cache.Hour
+	}
+	u.present = u.Write > 0 || counts.Input != nil || counts.Output != nil || counts.Read != nil || counts.Write != nil
 	return nil
 }
 
@@ -327,18 +366,52 @@ func (u rawUsage) tokens() (model.TokenUsage, error) {
 	return out, nil
 }
 
-func (s *Scanner) record(ctx context.Context, tx *store.Store, r transcriptRecord, home, path string, result *ScanResult) error {
+type sessionBatch map[string]model.SessionInfo
+
+func (p sessionBatch) flush(ctx context.Context, tx *store.Store) error {
+	for _, session := range p {
+		if err := tx.UpsertSession(ctx, session); err != nil {
+			return err
+		}
+	}
+	clear(p)
+	return nil
+}
+
+func (p sessionBatch) add(in model.SessionInfo) {
+	if in.SessionID == "" {
+		return
+	}
+	if prev, ok := p[in.SessionID]; ok {
+		in.ParentSessionID = firstNonEmpty(in.ParentSessionID, prev.ParentSessionID)
+		in.ForkedFromID = firstNonEmpty(in.ForkedFromID, prev.ForkedFromID)
+		in.ProjectPath = firstNonEmpty(in.ProjectPath, prev.ProjectPath)
+		in.CLIValue = firstNonEmpty(in.CLIValue, prev.CLIValue)
+		if prev.CreatedAt.Before(in.CreatedAt) {
+			in.CreatedAt = prev.CreatedAt
+		}
+		if prev.UpdatedAt.After(in.UpdatedAt) {
+			in.UpdatedAt = prev.UpdatedAt
+		}
+	}
+	p[in.SessionID] = in
+}
+
+func (s *Scanner) record(ctx context.Context, tx *store.Store, r transcriptRecord, home, path string, result *ScanResult, pending sessionBatch) error {
 	session := r.SessionID
 	parent := r.Parent
 	agent := "main"
 	if strings.Contains(filepath.ToSlash(path), "/subagents/") {
 		parent = filepath.Base(filepath.Dir(filepath.Dir(path)))
-		id := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), "agent-"), ".jsonl")
+		id, _, _ := strings.Cut(strings.TrimPrefix(filepath.Base(path), "agent-"), ".jsonl")
 		session = parent + "/agent:" + id
 		agent = "subagent"
 	} else if r.Sidechain {
 		agent = "subagent"
 		if session != "" && r.AgentID != "" {
+			if parent == "" {
+				parent = session
+			}
 			session += "/agent:" + r.AgentID
 		}
 	}
@@ -427,12 +500,17 @@ func (s *Scanner) record(ctx context.Context, tx *store.Store, r transcriptRecor
 			return err
 		}
 	}
-	if err = tx.UpsertSession(ctx, model.SessionInfo{SessionID: session, ParentSessionID: parent, ForkedFromID: r.Fork, ProjectPath: r.CWD, Model: pricing.NormalizeModel(r.Message.Model), Source: firstNonEmpty(r.Entrypoint, "claude-code"), AgentType: agent, ClaudeHome: home, RolloutPath: path, CLIValue: r.Version, CreatedAt: at, UpdatedAt: at}); err != nil {
-		return err
-	}
 	inserted, corrected, conflict, err := tx.PutRequest(ctx, key, r.RequestID, home, path, events, r.Message.Stop != nil && *r.Message.Stop != "")
 	if err != nil {
 		return err
+	}
+	if !conflict {
+		pending.add(model.SessionInfo{SessionID: session, ParentSessionID: parent, ForkedFromID: r.Fork, ProjectPath: r.CWD, Model: pricing.NormalizeModel(r.Message.Model), Source: firstNonEmpty(r.Entrypoint, "claude-code"), AgentType: agent, ClaudeHome: home, RolloutPath: path, CLIValue: r.Version, CreatedAt: at, UpdatedAt: at})
+		if len(pending) >= 256 {
+			if err := pending.flush(ctx, tx); err != nil {
+				return err
+			}
+		}
 	}
 	result.EventsInserted += inserted
 	if corrected {

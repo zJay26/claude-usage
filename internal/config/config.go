@@ -192,7 +192,7 @@ func Load(paths Paths) (Config, error) {
 		cfg.ScanIntervalSeconds = 600
 	}
 	cfg.ExtraClaudeHomes = cleanHomes(cfg.ExtraClaudeHomes)
-	cfg.PricingOverrides, err = pricing.NormalizeOverrides(cfg.PricingOverrides)
+	cfg.PricingOverrides, err = pricing.NormalizeSavedOverrides(cfg.PricingOverrides)
 	if err != nil {
 		return Config{}, fmt.Errorf("无效 pricing_overrides: %w", err)
 	}

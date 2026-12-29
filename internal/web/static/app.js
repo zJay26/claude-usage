@@ -103,7 +103,7 @@ function resetDisplayPreferences() {
 
 const state = {
   view: "overview",
-  viewVisited: { overview: true, daily: false, details: false },
+  viewVisited: { overview: true, daily: false, details: false, analytics: false },
   overviewRange: "7d",
   customRange: null,
   customRangeLoading: false,
@@ -309,7 +309,7 @@ function monthBounds(cursor = state.monthCursor) {
 
 function currentBounds() {
   if (state.view === "daily") return monthBounds();
-  if (state.view === "details") return rangeBounds(state.detailRange);
+  if (state.view === "details" || state.view === "analytics") return rangeBounds(state.detailRange);
   return rangeBounds(state.overviewRange);
 }
 
@@ -396,7 +396,7 @@ function filterQuery(extra = {}, filters = state.filters) {
   for (const [key, value] of Object.entries(values)) {
     if (key === "label") continue;
     if (Array.isArray(value)) { for (const item of value) query.append(key, item); continue; }
-    if (value !== undefined && value !== null && value !== "" && value !== "all") query.set(key, value);
+    if (value !== undefined && value !== null && value !== "" && (value !== "all" || key === "task" || key === "session_id")) query.set(key, value);
   }
   return query.toString();
 }
@@ -598,6 +598,7 @@ function syncFilterForm() {
 }
 
 function resetDataSelections() {
+  clearTaskAnalysis();
   state.hourlyPointDate = "";
   state.pulseDate = "";
   const filteredDate = state.filters.date || "";
@@ -1510,21 +1511,37 @@ function renderSessions(items, { estimatesPending = false } = {}) {
   if (tree) items = items.filter(item => { ancestors.length = item.depth;const visible = !ancestors.some(id => state.treeCollapsed.has(id));ancestors.push(item.session_id);return visible; });
   container.innerHTML = items.map((item) => {
     const presentation = sessionEstimatePresentation(item.estimate || {});
+    const models = (item.models?.length ? item.models : [item.model]).map(name => name || t("common.unknownModel"));
+    const model = models.length > 1
+      ? t("details.mixed", {name: models[0], count: models.length, more: models.length - 1})
+      : models[0];
+    const subtree = tree && item.children && item.subtree_estimate
+      ? sessionEstimatePresentation(item.subtree_estimate) : null;
+    const subtotal = subtree
+      ? `<small class="tree-subtotal tree-cost" title="${escapeHTML(subtree.title)}">${t("tree.subtotal")} ${escapeHTML(subtree.cost)}${subtree.partialCoverage ? " · " + subtree.partialCoverage : ""}</small>` : "";
     const active = state.filters.session_id === item.session_id;
     const costCell = estimatesPending
       ? `<div class="session-metric session-cost pending" data-session-cost aria-busy="true"><small class="session-mobile-label">API</small><strong>${escapeHTML(t("details.costPending"))}</strong></div>`
-      : `<div class="session-metric session-cost" data-session-cost title="${escapeHTML(presentation.title)}"><small class="session-mobile-label">API</small><strong>${escapeHTML(presentation.cost)}</strong>${presentation.partialCoverage ? `<small>${escapeHTML(presentation.partialCoverage)}</small>` : ""}</div>`;
+      : `<div class="session-metric session-cost" data-session-cost title="${escapeHTML(presentation.title)}"><small class="session-mobile-label">API</small><strong>${escapeHTML(presentation.cost)}</strong>${presentation.partialCoverage ? `<small>${escapeHTML(presentation.partialCoverage)}</small>` : ""}${subtotal}</div>`;
     return `<article class="session-row ${tree ? "task-tree-row" : ""}" style="--task-depth:${Math.min(item.depth||0,6)}" data-session-id="${escapeHTML(item.session_id)}">
     <div class="session-cell task-name">${tree && item.children ? `<button type="button" class="tree-toggle pressable" data-tree-toggle="${escapeHTML(item.session_id)}" aria-expanded="${!state.treeCollapsed.has(item.session_id)}" aria-label="${escapeHTML(t("tree.toggle", {title:item.title || item.session_id}))}">${state.treeCollapsed.has(item.session_id) ? "＋" : "−"}</button>` : ""}<strong title="${escapeHTML(item.title || item.session_id)}">${escapeHTML(item.title || t("dynamic.untitledThread"))}</strong><small title="${escapeHTML(item.session_id)}">${escapeHTML(shortId(item.session_id))}</small>${tree ? `<small class="tree-note">${escapeHTML(item.context_only ? t("tree.context") : t("tree.own"))}${item.relationship_status ? ` · ${escapeHTML(t(`tree.${item.relationship_status}`))}` : ""}${item.forked_from_id ? ` · ${escapeHTML(t("tree.fork", {id:shortId(item.forked_from_id)}))}` : ""}</small>` : ""}</div>
     <div class="session-cell"><span title="${escapeHTML(item.project_path || t("common.notRecorded"))}">${escapeHTML(shortPath(item.project_path))}</span><small title="${escapeHTML(item.project_path || "")}">${escapeHTML(item.project_path || t("common.notRecorded"))}</small></div>
-    <div class="session-cell"><strong title="${escapeHTML(item.model || t("common.unknownModel"))}">${escapeHTML(item.model || t("common.unknownModel"))}</strong><span>${escapeHTML(item.source || t("common.unknownSource"))}</span></div>
-    <div class="session-cell"><span class="agent-badge">${escapeHTML(item.agent_type || "main")}</span><span class="confidence-badge ${escapeHTML(item.confidence)}">${confidenceLabel(item.confidence)}</span></div>
+    <div class="session-cell"><strong title="${escapeHTML(models.join(" · "))}">${escapeHTML(model)}</strong><span>${escapeHTML(item.source || t("common.unknownSource"))}</span></div>
+    <div class="session-cell"><span class="agent-badge">${escapeHTML(item.agent_type || "main")}</span><span class="confidence-badge ${escapeHTML(item.confidence)}">${escapeHTML(confidenceLabel(item.confidence))}</span></div>
     <div class="session-metric session-token" title="${fullToken(usageTotal(item.usage))} Token"><small class="session-mobile-label">${t("mode.totalTokens")}</small><strong>${formatToken(usageTotal(item.usage))}</strong><div class="mode-row-detail">${modeDetail(item,true)}</div>${tree && item.children ? `<small class="tree-subtotal" title="${fullToken(usageTotal(item.subtree_usage))}">${escapeHTML(t("tree.subtotal"))} ${formatToken(usageTotal(item.subtree_usage))}</small>` : ""}</div>
     ${costCell}
     <div class="session-cell"><span>${escapeHTML(localTime(item.last_usage))}</span></div>
-    <button class="session-filter pressable ${active ? "active" : ""}" type="button" data-session-filter="${escapeHTML(item.session_id)}" aria-pressed="${active}">${escapeHTML(t(active ? "details.cancelSessionFilter" : "details.onlySession"))}</button>
+    <div class="session-actions">
+      <button class="analyze-task pressable" type="button" data-analyze-task="${escapeHTML(item.session_id)}" aria-label="${escapeHTML(t("drill.taskAria", {task: item.title || item.session_id}))}">${t("drill.task")}</button>
+      <button class="session-filter pressable ${active ? "active" : ""}" type="button" data-session-filter="${escapeHTML(item.session_id)}" aria-pressed="${active}">${escapeHTML(t(active ? "details.cancelSessionFilter" : "details.onlySession"))}</button>
+    </div>
   </article>`;
   }).join("");
+  $$('[data-analyze-task]', container).forEach(button => button.addEventListener("click", () => {
+    openTaskAnalysis(button.dataset.analyzeTask);
+    switchView("analytics");
+    $("#tab-analytics").focus({ preventScroll: true });
+  }));
   $$('[data-tree-toggle]', container).forEach(button => button.addEventListener("click", () => {const id=button.dataset.treeToggle;if(state.treeCollapsed.has(id)) state.treeCollapsed.delete(id);else state.treeCollapsed.add(id);renderSessions(state.treeItems);const toggle=$$('[data-tree-toggle]',container).find(b=>b.dataset.treeToggle===id);toggle?.focus();}));
   $$('[data-session-filter]', container).forEach((button) => button.addEventListener("click", () => {
     if (state.filters.session_id === button.dataset.sessionFilter) delete state.filters.session_id;
@@ -1548,6 +1565,7 @@ function applySessionSearch() {
 async function loadCurrentView(options = {}) {
   if (state.view === "daily") return loadDaily(options);
   if (state.view === "details") return loadDetails(options);
+  if (state.view === "analytics") return loadAnalytics(options);
   return loadOverview(options);
 }
 
@@ -1610,20 +1628,41 @@ async function loadWarnings() {
 
 function setExportLinks() {
   const bounds = currentBounds();
+  const analysis = state.view === "analytics";
+  if (analysis && analysisState.task) bounds.task = analysisState.task;
+  $("#exportScope").textContent = !analysis ? "" : bounds.task ? t("export.selectedTask", { id: bounds.task }) : t("export.analysisScope");
   const csvPath = apiURL("/api/v1/export", { ...bounds, format: "csv" });
   const jsonPath = apiURL("/api/v1/export", { ...bounds, format: "json" });
   $("#exportCsv").href = window.ClaudeUsageDemo?.createExportURL?.("csv", csvPath) || csvPath;
   $("#exportJson").href = window.ClaudeUsageDemo?.createExportURL?.("json", jsonPath) || jsonPath;
 }
 
+let priceGeneration = 0;
+function pricingReady(ready) {
+  for (const id of ["savePricing", "addOverride", "newOverrideModel", "priceSearch"]) {
+    $("#" + id).disabled = !ready;
+  }
+}
 async function openPricingDialog() {
+  const serial = ++priceGeneration;
+  state.pricing = null;
+  pricingReady(false);
+  $("#priceSearch").value = "";
+  $("#pricingCatalog").replaceChildren();
+  $("#pricingMeta").textContent = t("pricing.loading");
+  $("#pricingOverrideList").replaceChildren();
   openDialog($("#pricingDialog"));
-  $("#pricingOverrideList").innerHTML = `<div class="empty-state">${escapeHTML(t("pricing.loading"))}</div>`;
   try {
-    state.pricing = await api("/api/v1/pricing");
-    renderPricing(state.pricing);
+    const current = await api("/api/v1/pricing");
+    if (serial !== priceGeneration) return;
+    if (!current?.catalog?.length || !current.overrides || !Array.isArray(current.unpriced_models || [])) throw new Error(analysisText("本机定价响应不完整","Incomplete pricing response"));
+    state.pricing = current;
+    renderPricing(current);
+    pricingReady(true);
   } catch (error) {
-    $("#pricingOverrideList").innerHTML = `<div class="empty-state">${escapeHTML(error.message)}</div>`;
+    if (serial !== priceGeneration) return;
+    state.pricing = null;
+    $("#pricingMeta").textContent = error.message;
   }
 }
 
@@ -1649,7 +1688,15 @@ function renderPricing(payload) {
 }
 
 function renderCatalog(catalog) {
-  $("#pricingCatalog").innerHTML = `<div class="catalog-row header"><span>${escapeHTML(t("pricing.catalogModel"))}</span><span>Input</span><span>Cached</span><span>Write 5m</span><span>Write 1h</span><span>Output</span></div>${catalog.map((entry) => `<div class="catalog-row"><a href="${escapeHTML(entry.source)}" target="_blank" rel="noreferrer">${escapeHTML(entry.display_name)}</a><span>${escapeHTML(entry.input_usd_per_million)}</span><span>${escapeHTML(entry.cached_input_usd_per_million)}</span><span>${escapeHTML(entry.cache_write_input_usd_per_million || "—")}</span><span>${escapeHTML(entry.cache_write_1h_usd_per_million || "—")}</span><span>${escapeHTML(entry.output_usd_per_million)}</span></div>`).join("")}`;
+  const term = $("#priceSearch").value.trim().toLowerCase();
+  const rule = (entry) => [
+    entry.fast_multiplier && "Fast ×" + entry.fast_multiplier,
+    entry.long_above && (">" + fullToken(entry.long_above) + " " + (entry.long_multiplier ? "×" + entry.long_multiplier : t("details.costUnavailable"))),
+    entry.legacy && analysisText("历史价格","Legacy")
+  ].filter(Boolean).join(" · ");
+  catalog = catalog.filter((e) => [e.display_name,e.model,...(e.aliases || [])].join(" ").toLowerCase().includes(term));
+  if (!catalog.length) { $("#pricingCatalog").textContent = t("pricing.noResults"); return; }
+  $("#pricingCatalog").innerHTML = `<div class="catalog-row header"><span>${escapeHTML(t("pricing.catalogModel"))}</span><span>Input</span><span>Cached</span><span>Write 5m</span><span>Write 1h</span><span>Output</span></div>${catalog.map((entry) => `<div class="catalog-row"><div><a href="${escapeHTML(entry.source)}" target="_blank" rel="noreferrer">${escapeHTML(entry.display_name)}</a><small>${escapeHTML(rule(entry))}</small></div><span>${escapeHTML(entry.input_usd_per_million)}</span><span>${escapeHTML(entry.cached_input_usd_per_million)}</span><span>${escapeHTML(entry.cache_write_input_usd_per_million || "—")}</span><span>${escapeHTML(entry.cache_write_1h_usd_per_million || "—")}</span><span>${escapeHTML(entry.output_usd_per_million)}</span></div>`).join("")}`;
 }
 
 function appendOverrideCard(model, override = null, observedTokens = null) {
@@ -1717,24 +1764,28 @@ function collectPricingOverrides() {
 }
 
 async function savePricing() {
+  if (!state.pricing || $("#savePricing").disabled) return;
+  const serial = priceGeneration;
   let overrides;
   try { overrides = collectPricingOverrides(); } catch (error) { toast(error.message, true); return; }
   const button = $("#savePricing");
   button.disabled = true;
   try {
-    state.pricing = await api("/api/v1/pricing/overrides", {
+    const saved = await api("/api/v1/pricing/overrides", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ overrides })
     });
     invalidateDataCache();
+    if (serial !== priceGeneration) return;
+    state.pricing = saved;
     toast(t("pricing.saved"));
     closeDialog($("#pricingDialog"));
     await loadCurrentView();
   } catch (error) {
     toast(error.message, true);
   } finally {
-    button.disabled = false;
+    if (serial === priceGeneration) button.disabled = false;
   }
 }
 
@@ -1899,6 +1950,7 @@ function setupEvents() {
   });
   $("#resetSettings").addEventListener("click", resetDisplayPreferences);
   $("#warningButton").addEventListener("click", () => { openDialog($("#warningsDialog")); loadWarnings(); });
+  $("#priceSearch").addEventListener("input", () => renderCatalog(state.pricing?.catalog || []));
   $("#pricingButton").addEventListener("click", openPricingDialog);
   $("#addOverride").addEventListener("click", () => {
     const input = $("#newOverrideModel");
@@ -2017,7 +2069,7 @@ async function boot() {
   setupEvents();
   renderFilterChips();
   const requestedView = location.hash.slice(1);
-  if (["daily", "details"].includes(requestedView)) {
+  if (["daily", "details", "analytics"].includes(requestedView)) {
     const initial = state.view;
     state.view = requestedView;
     state.viewVisited[requestedView] = true;

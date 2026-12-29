@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strconv"
 	"strings"
@@ -36,7 +37,7 @@ func migrateLedger(ctx context.Context, tx *sql.Tx) error {
 			return err
 		}
 	}
-	for _, table := range []string{"usage_events", "sessions"} {
+	for _, table := range []string{"usage_events", "sessions", "warnings", "request_sources", "claude_requests", "file_cursors", "request_identities"} {
 		for _, op := range []string{"INSERT", "UPDATE", "DELETE"} {
 			if _, err := tx.ExecContext(ctx, `CREATE TRIGGER IF NOT EXISTS revision_`+table+`_`+op+` AFTER `+op+` ON `+table+` BEGIN UPDATE meta SET value=CAST(value AS INTEGER)+1 WHERE key='data_revision'; END`); err != nil {
 				return err
@@ -58,9 +59,12 @@ func (s *Store) PutRequest(ctx context.Context, key, requestID, home, path strin
 	// Either provider request identity or message identity can join a mirror.
 	// Keep aliases so a later record without requestId still resolves correctly.
 	var byMessage, byRequest string
-	_ = s.writer().QueryRowContext(ctx, `SELECT request_key FROM request_identities WHERE identity=?`, identity).Scan(&byMessage)
-	if byMessage == "" {
-		_ = s.writer().QueryRowContext(ctx, `SELECT request_key FROM claude_requests WHERE request_key=?`, identity).Scan(&byMessage)
+	// Resolve both aliases with one indexed lookup. In the common case no
+	// previous identity exists and no snapshot needs to be fetched.
+	if err = s.writer().QueryRowContext(ctx, `SELECT
+        COALESCE((SELECT request_key FROM request_identities WHERE identity=?),(SELECT request_key FROM claude_requests WHERE request_key=?),''),
+        COALESCE((SELECT request_key FROM claude_requests WHERE ?<>'' AND request_id=? ORDER BY rowid LIMIT 1),'')`, identity, identity, requestID, requestID).Scan(&byMessage, &byRequest); err != nil {
+		return
 	}
 	if byMessage != "" && requestID != "" {
 		var existingRequest string
@@ -73,9 +77,6 @@ func (s *Store) PutRequest(ctx context.Context, key, requestID, home, path strin
 			return
 		}
 	}
-	if requestID != "" {
-		_ = s.writer().QueryRowContext(ctx, `SELECT request_key FROM claude_requests WHERE request_id=? ORDER BY rowid LIMIT 1`, requestID).Scan(&byRequest)
-	}
 	if byMessage != "" {
 		key = byMessage
 	}
@@ -83,6 +84,25 @@ func (s *Store) PutRequest(ctx context.Context, key, requestID, home, path strin
 		key = byRequest
 	}
 	if byRequest != "" && byMessage != "" && byRequest != byMessage {
+		// Check both stored snapshots before changing either identity. A late
+		// conflicting link used to erase one of the confirmed requests.
+		for _, stored := range []string{byMessage, byRequest} {
+			var encoded string
+			var finalized bool
+			if err = s.writer().QueryRowContext(ctx, `SELECT events_json,complete FROM claude_requests WHERE request_key=?`, stored).Scan(&encoded, &finalized); err != nil {
+				return
+			}
+			complete = complete || finalized
+			var prior []model.UsageEvent
+			if err = json.Unmarshal([]byte(encoded), &prior); err != nil {
+				return
+			}
+			if !canEnrich(prior, events) {
+				conflict = true
+				err = s.AddWarning(ctx, "request_conflict", identity, "Conflicting late identity, retained both original requests")
+				return
+			}
+		}
 		// A newly supplied requestId links two previously independent messages.
 		// Collapse the duplicate ledger rows, retain all source associations, and
 		// make the ambiguity visible; never bill the same request twice.
@@ -108,25 +128,19 @@ func (s *Store) PutRequest(ctx context.Context, key, requestID, home, path strin
 		events[i].TurnID = key
 		events[i].ID = key + ":" + strconv.Itoa(i)
 	}
-	if _, err = s.writer().ExecContext(ctx, `INSERT INTO request_identities VALUES(?,?) ON CONFLICT(identity) DO UPDATE SET request_key=excluded.request_key`, identity, key); err != nil {
-		return
-	}
 	var raw, oldRequest string
 	var oldComplete bool
-	err = s.writer().QueryRowContext(ctx, `SELECT request_id,events_json,complete FROM claude_requests WHERE request_key=?`, key).Scan(&oldRequest, &raw, &oldComplete)
-	fresh := err == sql.ErrNoRows
-	if err != nil && !fresh {
-		return 0, false, false, err
+	fresh := byMessage == "" && byRequest == ""
+	if !fresh {
+		if err = s.writer().QueryRowContext(ctx, `SELECT request_id,events_json,complete FROM claude_requests WHERE request_key=?`, key).Scan(&oldRequest, &raw, &oldComplete); err != nil {
+			return
+		}
 	}
 	var old []model.UsageEvent
 	if !fresh {
 		if err = json.Unmarshal([]byte(raw), &old); err != nil {
 			return
 		}
-	}
-	_, err = s.writer().ExecContext(ctx, `INSERT OR IGNORE INTO request_sources VALUES(?,?,?)`, key, home, path)
-	if err != nil {
-		return
 	}
 	changed := fresh
 	if !fresh {
@@ -141,6 +155,20 @@ func (s *Store) PutRequest(ctx context.Context, key, requestID, home, path strin
 			}
 			for i, e := range events {
 				if len(old) == len(events) {
+					prev := old[i]
+					if prev.Model != e.Model {
+						classificationConflict = true
+					}
+					if e.ServiceMode.ServiceMode == model.ModeUnknown {
+						e.ServiceMode = prev.ServiceMode
+						events[i].ServiceMode = e.ServiceMode
+					} else if prev.ServiceMode.ServiceMode != model.ModeUnknown && prev.ServiceMode.ServiceMode != e.ServiceMode.ServiceMode {
+						classificationConflict = true
+					}
+					if e.Usage.CacheWrite5m+e.Usage.CacheWrite1h == 0 && e.Usage.CacheWriteInput >= prev.Usage.CacheWriteInput {
+						e.Usage.CacheWrite5m, e.Usage.CacheWrite1h = prev.Usage.CacheWrite5m, prev.Usage.CacheWrite1h
+						events[i].Usage = e.Usage
+					}
 					// A plain message is also the fallback for missing iteration
 					// metadata. Preserve a specific classification when a stale
 					// top-level copy arrives after the detailed usage snapshot.
@@ -161,8 +189,8 @@ func (s *Store) PutRequest(ctx context.Context, key, requestID, home, path strin
 			} else if !equal {
 				// A later final snapshot can replace a partial snapshot; a stale
 				// mirror must never downgrade finalized or more complete counters.
-				monotonic := after.Input >= before.Input && after.Output >= before.Output && after.CachedInput >= before.CachedInput && after.CacheWriteInput >= before.CacheWriteInput && len(events) >= len(old)
-				if monotonic && (!oldComplete || canEnrich(old, events)) {
+				monotonic := after.Input >= before.Input && after.Output >= before.Output && after.CachedInput >= before.CachedInput && after.CacheWriteInput >= before.CacheWriteInput && after.CacheWrite5m >= before.CacheWrite5m && after.CacheWrite1h >= before.CacheWrite1h && after.ReasoningOutput >= before.ReasoningOutput && len(events) >= len(old)
+				if monotonic && ((!oldComplete && len(old) == len(events)) || canEnrich(old, events)) {
 					changed = true
 					corrected = true
 				} else if !(before.Input >= after.Input && before.Output >= after.Output && !complete) {
@@ -172,9 +200,15 @@ func (s *Store) PutRequest(ctx context.Context, key, requestID, home, path strin
 		}
 	}
 	if conflict {
-		if err = s.AddWarning(ctx, "request_conflict", key, "同一请求出现不一致的身份或用量，保留已确认记录 / Conflicting request; retained confirmed usage"); err != nil {
-			return
-		}
+		err = s.AddWarning(ctx, "request_conflict", key, "同一请求出现不一致的身份或用量，保留已确认记录 / Conflicting request; retained confirmed usage")
+		return
+	}
+	if _, err = s.writer().ExecContext(ctx, `INSERT INTO request_identities VALUES(?,?) ON CONFLICT(identity) DO UPDATE SET request_key=excluded.request_key WHERE request_key<>excluded.request_key`, identity, key); err != nil {
+		return
+	}
+	_, err = s.writer().ExecContext(ctx, `INSERT OR IGNORE INTO request_sources VALUES(?,?,?)`, key, home, path)
+	if err != nil {
+		return
 	}
 	if changed {
 		if !fresh {
@@ -192,12 +226,15 @@ func (s *Store) PutRequest(ctx context.Context, key, requestID, home, path strin
 			}
 		}
 		for _, e := range events {
-			if _, err = s.InsertEvent(ctx, e, path); err != nil {
+			var created bool
+			if created, err = s.InsertEvent(ctx, e, path); err != nil {
 				return
 			}
-			if _, err = s.writer().ExecContext(ctx, `UPDATE usage_events SET iteration_type=? WHERE id=?`, e.IterationType, e.ID); err != nil {
+			if !created {
+				err = errors.New("unexpected event identity collision")
 				return
 			}
+
 		}
 		encoded, e := json.Marshal(events)
 		if e != nil {
@@ -213,10 +250,15 @@ func (s *Store) PutRequest(ctx context.Context, key, requestID, home, path strin
 	} else if complete && !oldComplete && !conflict {
 		_, err = s.writer().ExecContext(ctx, `UPDATE claude_requests SET complete=1 WHERE request_key=?`, key)
 	}
-	if err == nil && !conflict && requestID != "" {
+	if err == nil && !changed && oldRequest == "" && requestID != "" {
 		_, err = s.writer().ExecContext(ctx, `UPDATE claude_requests SET request_id=? WHERE request_key=? AND request_id=''`, requestID, key)
 	}
 	if err != nil {
+		return
+	}
+	// Newly inserted events already have the one known source. Only
+	// existing requests can have more than one associated home.
+	if fresh {
 		return
 	}
 	// Do not bump the data revision for unchanged duplicate scans.
@@ -228,10 +270,12 @@ func canEnrich(old, next []model.UsageEvent) bool {
 	if len(next) > len(old) {
 		// Later iteration accounting adds compaction or advisor costs to a
 		// finalized top-level message. Require its existing message to survive.
-		for _, a := range old {
+		used := make([]bool, len(next))
+		for i := range old {
 			found := false
-			for _, b := range next {
-				if a.Model == b.Model && a.Usage == b.Usage {
+			for j := range next {
+				if !used[j] && canEnrich(old[i:i+1], next[j:j+1]) {
+					used[j] = true
 					found = true
 					break
 				}
