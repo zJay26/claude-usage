@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -75,7 +76,8 @@ type HomeStatus struct {
 }
 
 type SessionRow struct {
-	Modes model.ModeUsage `json:"modes"`
+	Models []string        `json:"models,omitempty"`
+	Modes  model.ModeUsage `json:"modes"`
 	model.SessionInfo
 	Usage      model.TokenUsage `json:"usage"`
 	EventCount int64            `json:"event_count"`
@@ -278,6 +280,9 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := migrateRelationships(ctx, tx); err != nil {
 		return err
 	}
+	if err := migrateRollup(ctx, tx); err != nil {
+		return err
+	}
 	if err := migrateLedger(ctx, tx); err != nil {
 		return err
 	}
@@ -343,7 +348,7 @@ func (s *Store) UpsertSession(ctx context.Context, in model.SessionInfo) error {
 			agent_type=CASE WHEN excluded.agent_type<>'' THEN excluded.agent_type ELSE sessions.agent_type END,
 			cli_version=CASE WHEN excluded.cli_version<>'' THEN excluded.cli_version ELSE sessions.cli_version END,
 			tokens_used=CASE WHEN excluded.tokens_used>0 THEN excluded.tokens_used ELSE sessions.tokens_used END,
-			created_at=CASE WHEN excluded.created_at>0 THEN excluded.created_at ELSE sessions.created_at END,
+			created_at=CASE WHEN excluded.created_at>0 AND (sessions.created_at=0 OR excluded.created_at<sessions.created_at) THEN excluded.created_at ELSE sessions.created_at END,
 			updated_at=CASE WHEN excluded.updated_at>sessions.updated_at THEN excluded.updated_at ELSE sessions.updated_at END,
 			archived=excluded.archived
 		WHERE (excluded.rollout_path<>'' AND excluded.rollout_path<>sessions.rollout_path)
@@ -356,7 +361,7 @@ func (s *Store) UpsertSession(ctx context.Context, in model.SessionInfo) error {
 			OR (excluded.agent_type<>'' AND excluded.agent_type<>sessions.agent_type)
 			OR (excluded.cli_version<>'' AND excluded.cli_version<>sessions.cli_version)
 			OR (excluded.tokens_used>0 AND excluded.tokens_used<>sessions.tokens_used)
-			OR (excluded.created_at>0 AND excluded.created_at<>sessions.created_at)
+			OR (excluded.created_at>0 AND (sessions.created_at=0 OR excluded.created_at<sessions.created_at))
 			OR excluded.updated_at>sessions.updated_at
 			OR excluded.archived<>sessions.archived`,
 		in.SessionID, in.RolloutPath, in.ClaudeHome, in.Title, in.ProjectPath, in.Model,
@@ -408,14 +413,14 @@ func (s *Store) InsertEvent(ctx context.Context, event model.UsageEvent, originP
 	result, err := s.writer().ExecContext(ctx, `INSERT OR IGNORE INTO usage_events(
 		id,usage_at,local_date,local_hour,segment,observed_at,machine_id,session_id,turn_id,model,source,agent_type,
 		project_path,thread_title,input_tokens,cached_input_tokens,cache_write_input_tokens,cache_write_5m,cache_write_1h,
-		output_tokens,reasoning_output_tokens,total_tokens,provenance,confidence,claude_home,origin_path,service_mode,service_tier,mode_source,hour_start)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		output_tokens,reasoning_output_tokens,total_tokens,provenance,confidence,claude_home,origin_path,service_mode,service_tier,mode_source,hour_start,iteration_type,source_homes)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,coalesce(nullif(?,''),'message'),CASE WHEN ?='' THEN '[]' ELSE json_array(?) END)`,
 		event.ID, unixOrZero(event.Timestamp), event.LocalDate, event.LocalHour, event.Segment,
 		unixOrZero(event.ObservedAt), event.MachineID,
 		event.SessionID, event.TurnID, event.Model, event.Source, defaultAgent(event.AgentType),
 		event.ProjectPath, event.ThreadTitle, event.Usage.Input, event.Usage.CachedInput,
 		event.Usage.CacheWriteInput, event.Usage.CacheWrite5m, event.Usage.CacheWrite1h, event.Usage.Output, event.Usage.ReasoningOutput,
-		event.Usage.Total, event.Provenance, event.Confidence, event.ClaudeHome, originPath, event.ServiceMode.ServiceMode, event.ServiceTier, event.ModeSource, unixOrZero(hourStart(event.Timestamp.In(s.Location()))))
+		event.Usage.Total, event.Provenance, event.Confidence, event.ClaudeHome, originPath, event.ServiceMode.ServiceMode, event.ServiceTier, event.ModeSource, unixOrZero(hourStart(event.Timestamp.In(s.Location()))), event.IterationType, event.ClaudeHome, event.ClaudeHome)
 	if err != nil {
 		return false, err
 	}
@@ -435,33 +440,6 @@ func (s *Store) GetCursor(ctx context.Context, path string) (FileCursor, bool, e
 func (s *Store) PutCursor(ctx context.Context, in FileCursor) error {
 	_, err := s.writer().ExecContext(ctx, "INSERT INTO file_cursors(path,claude_home,size,modified_nanos,offset,prefix_hash) VALUES(?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET claude_home=excluded.claude_home,size=excluded.size,modified_nanos=excluded.modified_nanos,offset=excluded.offset,prefix_hash=excluded.prefix_hash", in.Path, in.ClaudeHome, in.Size, in.ModifiedNanos, in.Offset, in.PrefixHash)
 	return err
-}
-
-func (s *Store) ResetHistorical(ctx context.Context) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for _, stmt := range []string{
-		`DELETE FROM usage_events`,
-		`DELETE FROM request_sources`,
-		`DELETE FROM request_identities`,
-		`DELETE FROM claude_requests`,
-		`DELETE FROM file_cursors`,
-		`DELETE FROM sessions`,
-		`DELETE FROM scan_state`,
-		`DELETE FROM warnings`,
-		`DELETE FROM meta WHERE key IN ('historical_rebuild_required')`,
-	} {
-		if _, err := tx.ExecContext(ctx, stmt); err != nil {
-			return err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	return nil
 }
 
 // HistoricalRebuildReason reports a pending parser migration without changing
@@ -538,11 +516,18 @@ func (s *Store) Summary(ctx context.Context, filter model.Filter) (model.Summary
 	if requiresAttribution(filter) {
 		where, args = attributionWhere(filter, "e", false)
 	}
+	source := "usage_events"
+	card := `COUNT(*),COUNT(DISTINCT NULLIF(e.session_id,'')),COALESCE(MIN(NULLIF(e.usage_at,0)),0),COALESCE(MAX(e.usage_at),0)`
+	if allHistory(filter) {
+		source = dailyTable
+		card = `COALESCE(SUM(events),0),(SELECT COUNT(*) FROM (SELECT DISTINCT session_id FROM session_counts)),
+ COALESCE((SELECT MIN(usage_at) FROM usage_events WHERE provenance='session_jsonl' AND usage_at<>0),0),
+ COALESCE((SELECT MAX(usage_at) FROM usage_events WHERE provenance='session_jsonl'),0)`
+	}
 	query := `SELECT COALESCE(SUM(e.input_tokens),0),COALESCE(SUM(e.cached_input_tokens),0),
 		COALESCE(SUM(e.cache_write_input_tokens),0),COALESCE(SUM(e.cache_write_5m),0),COALESCE(SUM(e.cache_write_1h),0),COALESCE(SUM(e.output_tokens),0),
 		COALESCE(SUM(e.reasoning_output_tokens),0),COALESCE(SUM(e.total_tokens),0),
-		COUNT(*),COUNT(DISTINCT NULLIF(e.session_id,'')),COALESCE(MIN(NULLIF(e.usage_at,0)),0),
-		COALESCE(MAX(e.usage_at),0),` + modeUsageSQL + ` FROM usage_events e WHERE ` + where
+		` + card + "," + modeUsageSQL + " FROM " + source + " e WHERE " + where
 	var out model.Summary
 	var first, last int64
 	err := s.reader().QueryRowContext(ctx, query, args...).Scan(append([]any{
@@ -567,6 +552,16 @@ func (s *Store) Timeseries(ctx context.Context, filter model.Filter, bucket stri
 	if requiresAttribution(filter) {
 		where, args = attributionWhere(filter, "e", false)
 	}
+	table := "usage_events"
+	if bucket == "day" && s.tx != nil {
+		use, err := s.dailySource(ctx, filter)
+		if err != nil {
+			return nil, err
+		}
+		if use {
+			table = dailyTable
+		}
+	}
 	bucketColumn := "e.local_date"
 	if bucket == "hour" {
 		bucketColumn = "e.hour_start"
@@ -575,7 +570,7 @@ func (s *Store) Timeseries(ctx context.Context, filter model.Filter, bucket stri
 		COALESCE(SUM(e.input_tokens),0),COALESCE(SUM(e.cached_input_tokens),0),
 		COALESCE(SUM(e.cache_write_input_tokens),0),COALESCE(SUM(e.cache_write_5m),0),COALESCE(SUM(e.cache_write_1h),0),COALESCE(SUM(e.output_tokens),0),
 		COALESCE(SUM(e.reasoning_output_tokens),0),COALESCE(SUM(e.total_tokens),0),`+modeUsageSQL+`
-		FROM usage_events e WHERE `+where+` AND e.usage_at>0 AND `+bucketColumn+`<>''
+		FROM `+table+` e WHERE `+where+` AND e.usage_at>0 AND `+bucketColumn+`<>''
 		GROUP BY `+bucketColumn+` ORDER BY `+bucketColumn, args...)
 	if err != nil {
 		return nil, err
@@ -632,12 +627,19 @@ func (s *Store) Breakdown(ctx context.Context, filter model.Filter, dimension st
 		where, args = attributionWhere(filter, "e", true)
 	}
 	args = append(args, limit)
+	source := "usage_events e"
+	card := `COUNT(*),COUNT(DISTINCT NULLIF(e.session_id,''))`
+	if dimension == "model" && allHistory(filter) {
+		source = dailyTable + ` e LEFT JOIN
+ (SELECT COALESCE(NULLIF(model,''),'未知') AS label,COUNT(DISTINCT session_id) n FROM session_counts GROUP BY 1) d
+ ON d.label=COALESCE(NULLIF(e.model,''),'未知')`
+		card = `SUM(e.events),COALESCE(d.n,0)`
+	}
 	query := fmt.Sprintf(`SELECT COALESCE(NULLIF(%s,''),'未知') AS item,
 		COALESCE(SUM(e.input_tokens),0),COALESCE(SUM(e.cached_input_tokens),0),
 		COALESCE(SUM(e.cache_write_input_tokens),0),COALESCE(SUM(e.cache_write_5m),0),COALESCE(SUM(e.cache_write_1h),0),COALESCE(SUM(e.output_tokens),0),
 		COALESCE(SUM(e.reasoning_output_tokens),0),COALESCE(SUM(e.total_tokens),0),
-		COUNT(*),COUNT(DISTINCT NULLIF(e.session_id,'')),`+modeUsageSQL+`
-		FROM usage_events e WHERE %s GROUP BY item ORDER BY SUM(e.total_tokens) DESC LIMIT ?`, column, where)
+		`+card+","+modeUsageSQL+` FROM %s WHERE %s GROUP BY item ORDER BY SUM(e.total_tokens) DESC, item LIMIT ?`, column, source, where)
 	rows, err := s.reader().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -723,10 +725,11 @@ func (s *Store) Sessions(ctx context.Context, filter model.Filter, limit, offset
 	var out []SessionRow
 	for rows.Next() {
 		var item SessionRow
+		var names string
 		var created, updated, last int64
 		var archived int
 		if err := rows.Scan(append([]any{&item.SessionID, &item.RolloutPath, &item.ClaudeHome,
-			&item.Title, &item.ProjectPath, &item.Model, &item.Source,
+			&item.Title, &item.ProjectPath, &item.Model, &names, &item.Source,
 			&item.ThreadSource, &item.AgentType, &item.CLIValue, &item.TokensUsed,
 			&created, &updated, &archived, &item.Usage.Input, &item.Usage.CachedInput,
 			&item.Usage.CacheWriteInput, &item.Usage.CacheWrite5m, &item.Usage.CacheWrite1h, &item.Usage.Output, &item.Usage.ReasoningOutput,
@@ -734,6 +737,11 @@ func (s *Store) Sessions(ctx context.Context, filter model.Filter, limit, offset
 			return nil, err
 		}
 		item.Modes.Complete(item.Usage)
+		item.SessionID = SessionKey(item.SessionID)
+		if err := json.Unmarshal([]byte(names), &item.Models); err != nil {
+			return nil, err
+		}
+		sort.Strings(item.Models)
 		item.CreatedAt = timeFromUnix(created)
 		item.UpdatedAt = timeFromUnix(updated)
 		item.LastUsage = timeFromUnix(last)
@@ -747,19 +755,10 @@ func (s *Store) Sessions(ctx context.Context, filter model.Filter, limit, offset
 // sessions in one query. It preserves model boundaries so sessions that switch
 // models receive the same estimate as their underlying events.
 func (s *Store) WalkSessionPricingAggregates(ctx context.Context, filter model.Filter, ids []string, fn func(model.UsageEvent) error) error {
-	selected := map[string]bool{}
-	for _, id := range ids {
-		selected[id] = true
-	}
 	if len(ids) == 0 {
 		return nil
 	}
-	return s.WalkPricingEvents(ctx, filter, func(e model.UsageEvent) error {
-		if selected[e.SessionID] {
-			return fn(e)
-		}
-		return nil
-	})
+	return s.AnalysisRows(ctx, SessionScope(filter, ids), fn)
 }
 
 func (s *Store) Events(ctx context.Context, query EventQuery) ([]model.UsageEvent, error) {
@@ -944,6 +943,10 @@ func canonicalWhere(filter model.Filter, alias string) (string, []any) {
 	}
 	parts := []string{alias + ".provenance='session_jsonl'"}
 	var args []any
+	if filter.SessionScope != "" {
+		parts = append(parts, alias+".session_id IN (SELECT value FROM json_each(?))")
+		args = append(args, filter.SessionScope)
+	}
 	if len(filter.Homes) > 0 {
 		placeholders := []string{}
 		for _, home := range filter.Homes {
@@ -978,6 +981,9 @@ func canonicalWhere(filter model.Filter, alias string) (string, []any) {
 	} {
 		if value == "" {
 			continue
+		}
+		if column == "session_id" {
+			value = rawSessionID(value)
 		}
 		parts = append(parts, alias+"."+column+"=?")
 		args = append(args, value)

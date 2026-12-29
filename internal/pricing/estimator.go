@@ -18,6 +18,8 @@ type UnpricedReason struct {
 }
 
 type Estimate struct {
+	CacheWrite5mUSD    string           `json:"cache_write_5m_usd"`
+	CacheWrite1hUSD    string           `json:"cache_write_1h_usd"`
 	RegularModeUSD     string           `json:"regular_mode_usd"`
 	FastModeUSD        string           `json:"fast_mode_usd"`
 	StandardBaseUSD    string           `json:"standard_base_usd"`
@@ -70,6 +72,7 @@ type Builder struct {
 }
 
 type aggregate struct {
+	write5m, write1h                                       int64
 	modes                                                  model.ModeUsage
 	regularModeNano, fastModeNano, baseNano, surchargeNano int64
 	usage                                                  model.TokenUsage
@@ -85,6 +88,8 @@ type aggregate struct {
 }
 
 type evaluatedEvent struct {
+	write5m, write1h        int64
+	canonical               string
 	mode                    string
 	baseNano, surchargeNano int64
 	usage                   model.TokenUsage
@@ -303,21 +308,32 @@ func evaluateEvent(event model.UsageEvent, overrides map[string]Override) (evalu
 		})
 		return out, nil
 	}
-	if usage.Input > 200000 && (rate.CanonicalModel == "claude-sonnet-4" || rate.CanonicalModel == "claude-sonnet-4-5") && !rate.Custom {
-		out.unpricedTokens = total
-		out.reasons = append(out.reasons, UnpricedReason{Kind: "long_context_unavailable", Model: modelName, Tokens: total, Detail: "Legacy long-context tier is not present in the current API price table"})
-		return out, nil
+	out.canonical = rate.CanonicalModel
+	// Each Claude iteration has its own context boundary. A grouped row
+	// carries a representative input count from its original pricing band.
+	contextInput := usage.Input
+	if event.PricingInput > 0 {
+		contextInput = event.PricingInput
+	}
+	multiplier := int64(1)
+	if entry, ok := resolveBuiltIn(rate.CanonicalModel); ok && entry.LongAbove > 0 && contextInput > entry.LongAbove && rate.Source != "local_override" {
+		multiplier = entry.LongMultiplier
+		if multiplier == 0 {
+			out.unpricedTokens = total
+			out.reasons = append(out.reasons, UnpricedReason{Kind: "long_context_unavailable", Model: modelName, Tokens: total, Detail: "Legacy long-context tier is not present in the current API price table"})
+			return out, nil
+		}
 	}
 	regularTokens := usage.Input - usage.CachedInput - usage.CacheWriteInput
-	regularCost, err := tokenCost(regularTokens, rate.InputNanoPerToken, 1, 1)
+	regularCost, err := tokenCost(regularTokens, rate.InputNanoPerToken, multiplier, 1)
 	if err != nil {
 		return out, err
 	}
-	cachedCost, err := tokenCost(usage.CachedInput, rate.CachedNanoPerToken, 1, 1)
+	cachedCost, err := tokenCost(usage.CachedInput, rate.CachedNanoPerToken, multiplier, 1)
 	if err != nil {
 		return out, err
 	}
-	outputCost, err := tokenCost(usage.Output, rate.OutputNanoPerToken, 1, 1)
+	outputCost, err := tokenCost(usage.Output, rate.OutputNanoPerToken, multiplier, 1)
 	if err != nil {
 		return out, err
 	}
@@ -339,9 +355,14 @@ func evaluateEvent(event model.UsageEvent, overrides map[string]Override) (evalu
 			out.reasons = append(out.reasons, UnpricedReason{Kind: "cache_write_rate_missing", Model: modelName, Tokens: part.tokens, Detail: "Cache write " + part.label + " rate unavailable"})
 			continue
 		}
-		cost, e := tokenCost(part.tokens, *part.rate, 1, 1)
+		cost, e := tokenCost(part.tokens, *part.rate, multiplier, 1)
 		if e != nil {
 			return out, e
+		}
+		if part.label == "5m" {
+			out.write5m = cost
+		} else {
+			out.write1h = cost
 		}
 		out.cacheWriteNano, e = checkedAdd(out.cacheWriteNano, cost)
 		if e != nil {
@@ -366,6 +387,12 @@ func (a *aggregate) add(event evaluatedEvent) error {
 		return err
 	}
 	if a.cachedNano, err = checkedAdd(a.cachedNano, event.cachedNano); err != nil {
+		return err
+	}
+	if a.write5m, err = checkedAdd(a.write5m, event.write5m); err != nil {
+		return err
+	}
+	if a.write1h, err = checkedAdd(a.write1h, event.write1h); err != nil {
 		return err
 	}
 	if a.cacheWriteNano, err = checkedAdd(a.cacheWriteNano, event.cacheWriteNano); err != nil {
@@ -451,6 +478,7 @@ func (a aggregate) estimate() Estimate {
 		return reasons[i].Tokens > reasons[j].Tokens
 	})
 	return Estimate{
+		CacheWrite5mUSD: formatNanoUSD(a.write5m), CacheWrite1hUSD: formatNanoUSD(a.write1h),
 		RegularModeUSD: formatNanoUSD(a.regularModeNano), FastModeUSD: formatNanoUSD(a.fastModeNano), StandardBaseUSD: formatNanoUSD(a.baseNano), FastSurchargeUSD: formatNanoUSD(a.surchargeNano),
 		USD: formatNanoUSD(a.totalNano), RegularInputUSD: formatNanoUSD(a.regularNano),
 		CachedInputUSD: formatNanoUSD(a.cachedNano), CacheWriteInputUSD: formatNanoUSD(a.cacheWriteNano),

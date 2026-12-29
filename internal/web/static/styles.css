@@ -756,3 +756,21 @@ select:focus, input:focus { border-color: var(--teal); box-shadow: 0 0 0 3px col
 .source-filter select { width: 100%; min-height: 100px; }
 .source-filter small { color: var(--text-soft); font-size: var(--type-caption); }
 .footer-updates { flex-wrap: wrap; }
+.session-actions { display: grid; gap: 4px; }
+.session-actions button { min-height: 30px; border-radius: 7px; font-size: var(--type-caption); font-weight: 600; cursor: pointer; background: transparent; border: 1px solid transparent; padding: 4px; }
+.session-actions .analyze-task, .session-actions .session-filter.active { background: var(--teal-soft); color: var(--teal-strong); }
+.session-actions button:hover { border-color: var(--teal); }
+.catalog-search { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; color: var(--text-soft); font-size: var(--type-small); margin-block: 8px 16px; }
+.catalog-search input { flex: 1; min-width: 0; padding: 8px 12px; color: var(--text); background: var(--surface); border: 1px solid var(--line-strong); border-radius: 8px; }
+.catalog-row small { font-size: var(--type-micro); color: var(--text-soft); display: block; margin-top: 4px; }
+#exportScope { overflow-wrap: anywhere; color: var(--teal-strong); }
+.primary-nav .nav-tab { min-width: 0; padding-inline: clamp(8px,1vw,14px); }
+.nav-tab.active { color: var(--teal-strong); box-shadow: 0 1px 4px #371a1011, inset 0 0 0 1px var(--line); }
+@media(max-width: 960px) {
+  .session-actions { grid-auto-flow: column; width: 100%; }
+  .session-actions button { min-height: 36px; }
+  .session-actions .session-filter:not(.active) { border-color: var(--line); }
+}
+@media(max-width: 480px) {
+  .primary-nav .nav-tab { padding-inline: 4px; font-size: .79rem; }
+}

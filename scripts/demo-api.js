@@ -20,58 +20,8 @@
     reasoning_output: 620_000,
     total: 10_170_000
   };
-  const catalog = [
-  {
-    "model": "claude-opus-5-5",
-    "display_name": "Claude Opus 5.5",
-    "input_usd_per_million": "4",
-    "cached_input_usd_per_million": "0.2",
-    "cache_write_input_usd_per_million": "5",
-    "cache_write_1h_usd_per_million": "8",
-    "output_usd_per_million": "20",
-    "source": "#synthetic-pricing"
-  },
-  {
-    "model": "claude-opus-5",
-    "display_name": "Claude Opus 5",
-    "input_usd_per_million": "5",
-    "cached_input_usd_per_million": "0.5",
-    "cache_write_input_usd_per_million": "6.25",
-    "cache_write_1h_usd_per_million": "10",
-    "output_usd_per_million": "25",
-    "source": "#synthetic-pricing"
-  },
-  {
-    "model": "claude-opus-4-8",
-    "display_name": "Claude Opus 4.8",
-    "input_usd_per_million": "5",
-    "cached_input_usd_per_million": "0.5",
-    "cache_write_input_usd_per_million": "6.25",
-    "cache_write_1h_usd_per_million": "10",
-    "output_usd_per_million": "25",
-    "source": "#synthetic-pricing"
-  },
-  {
-    "model": "claude-sonnet-5",
-    "display_name": "Claude Sonnet 5",
-    "input_usd_per_million": "2",
-    "cached_input_usd_per_million": "0.2",
-    "cache_write_input_usd_per_million": "2.5",
-    "cache_write_1h_usd_per_million": "4",
-    "output_usd_per_million": "10",
-    "source": "#synthetic-pricing"
-  },
-  {
-    "model": "claude-haiku-4-5",
-    "display_name": "Claude Haiku 4.5",
-    "input_usd_per_million": "1",
-    "cached_input_usd_per_million": "0.1",
-    "cache_write_input_usd_per_million": "1.25",
-    "cache_write_1h_usd_per_million": "2",
-    "output_usd_per_million": "5",
-    "source": "#synthetic-pricing"
-  }
-];
+  const book = __EMBEDDED_PRICE_BOOK__;
+  const catalog = book.catalog.map(entry => ({ ...entry, source: book.source }));
   const models = promo ? [
     { key: "claude-opus-5-5", share: .48, events: 8_860, sessions: 176 },
     { key: "claude-sonnet-5", share: .38, events: 7_020, sessions: 158 },
@@ -107,7 +57,7 @@
   ];
   const sessions = promo ? [] : [
     { session_id: "demo-session-a", title: "Dashboard localization", project_path: "synthetic://visual-lab", model: models[0].key, source: "claude-desktop", agent_type: "main", share: .48, confidence: "exact", hoursAgo: 0 },
-    { session_id: "demo-session-b", title: "JSONL fork replay audit", project_path: "synthetic://service-api", model: models[1].key, source: "cli", agent_type: "subagent", share: .31, confidence: diagnostics ? "gap_fallback" : "exact", hoursAgo: 2 },
+    { session_id: "demo-session-b", parent: "demo-session-a", title: "JSONL fork replay audit", project_path: "synthetic://service-api", model: models[1].key, source: "cli", agent_type: "subagent", share: .31, confidence: diagnostics ? "gap_fallback" : "exact", hoursAgo: 2 },
     { session_id: "demo-session-c", title: "Local data-quality review", project_path: "synthetic://visual-lab", model: models[2].key, source: "claude-desktop", agent_type: "main", share: .21, confidence: "exact", hoursAgo: 7 }
   ];
 
@@ -237,18 +187,20 @@
       usage.cache_write_5m = Math.round(usage.cache_write_input * .75);
       usage.cache_write_1h = usage.cache_write_input - usage.cache_write_5m;
     }
+    usage.cache_write_input = usage.cache_write_5m + usage.cache_write_1h;
     const fast = scaledUsage(usage, share);
     fast.cache_write_input = fast.cache_write_5m + fast.cache_write_1h;
     fast.total = fast.input + fast.output;
     const regular = Object.fromEntries(usageKeys.map((key) => [key, usage[key] - fast[key]]));
     const unknown = promo ? zeroUsage() : scaledUsage(regular, .2); unknown.total = unknown.input + unknown.output;
+    unknown.cache_write_input = unknown.cache_write_5m + unknown.cache_write_1h;
     if (mode === "fast") return { regular: zeroUsage(), fast, unknown: zeroUsage() };
     if (mode === "regular") return { regular, fast: zeroUsage(), unknown };
     if (mode === "unknown") return { regular: unknown, fast: zeroUsage(), unknown };
     return { regular, fast, unknown };
   }
   function demoEstimate(modes, name, weighted) {
-    const estimate = { usd: "0.000000000", regular_input_usd: "0.000000000", cached_input_usd: "0.000000000", cache_write_input_usd: "0.000000000", output_usd: "0.000000000", regular_mode_usd: "0.000000000", fast_mode_usd: "0.000000000", standard_base_usd: "0.000000000", fast_surcharge_usd: "0.000000000", priced_tokens: 0, unpriced_tokens: 0, coverage_ratio: 0, reasons: [] };
+    const estimate = { cache_write_5m_usd:"0.000000000",cache_write_1h_usd:"0.000000000", usd: "0.000000000", regular_input_usd: "0.000000000", cached_input_usd: "0.000000000", cache_write_input_usd: "0.000000000", output_usd: "0.000000000", regular_mode_usd: "0.000000000", fast_mode_usd: "0.000000000", standard_base_usd: "0.000000000", fast_surcharge_usd: "0.000000000", priced_tokens: 0, unpriced_tokens: 0, coverage_ratio: 0, reasons: [] };
     const names = name ? [{ key: name, share: 1 }] : models;
     const unpriced = (kind, model, tokens) => {
       if (!tokens) return;
@@ -274,11 +226,14 @@
         };
         const base = Object.values(categories).reduce((sum, amount) => sum+amount, 0);
         estimate.standard_base_usd = (Number(estimate.standard_base_usd)+base).toFixed(9);
-        const missingWrite = rate.cache_write_input_usd_per_million == null ? u.cache_write_input : 0;
+        const missingWrite = (rate.cache_write_input_usd_per_million == null ? u.cache_write_5m : 0)
+          + (rate.cache_write_1h_usd_per_million == null ? u.cache_write_1h : 0);
         unpriced("cache_write_rate_missing", part.key, missingWrite);
-        const factor = {"claude-opus-5-5":2,"claude-opus-5":2,"claude-opus-4-8":2}[alias];
+        const factor = rate.fast_multiplier;
         if (weighted && mode === "fast" && !factor) { unpriced("fast_multiplier_missing", part.key, total-missingWrite); continue; }
         const multiplier = weighted && mode === "fast" ? factor : 1;
+        estimate.cache_write_5m_usd = (Number(estimate.cache_write_5m_usd)+u.cache_write_5m*Number(rate.cache_write_input_usd_per_million||0)*multiplier/1e6).toFixed(9);
+        estimate.cache_write_1h_usd = (Number(estimate.cache_write_1h_usd)+u.cache_write_1h*Number(rate.cache_write_1h_usd_per_million||0)*multiplier/1e6).toFixed(9);
         for (const [key, amount] of Object.entries(categories)) estimate[key] = (Number(estimate[key])+amount*multiplier).toFixed(9);
         estimate.usd = (Number(estimate.usd)+base*multiplier).toFixed(9);
         estimate[mode === "fast" ? "fast_mode_usd" : "regular_mode_usd"] = (Number(estimate[mode === "fast" ? "fast_mode_usd" : "regular_mode_usd"])+base*multiplier).toFixed(9);
@@ -306,7 +261,7 @@
       for (const point of payload.points) for (const mode of ["regular","fast","unknown"]) payload.modes[mode]=addUsage(payload.modes[mode],point.modes[mode]);
       payload.summary = demoEstimate(payload.modes, url.searchParams.get("model"), url.searchParams.get("cost_basis") === "claude_fast_weighted");
       payload.basis = url.searchParams.get("cost_basis") || "current_standard_api_text_token_prices";
-      payload.fast_rules_as_of = "2026-09-23";
+      payload.fast_rules_as_of = book.as_of;
     }
     return payload;
   }
@@ -447,7 +402,7 @@
       reasons: unpricedTokens ? [{ kind: "unknown_model", model: "claude-auto-review", tokens: unpricedTokens, detail: "Synthetic model has no public API rate or local override." }] : []
     };
     return {
-      basis: "current_standard_api_text_token_prices", currency: "USD", catalog_as_of: "2026-09-23", bucket: "day", summary: estimate, points,
+      basis: "current_standard_api_text_token_prices", currency: "USD", catalog_as_of: book.as_of, bucket: "day", summary: estimate, points,
       models: models.map((item) => {
         const itemUsage = scaledUsage(usage, item.share);
         if (promo) return { key: item.key, usage: itemUsage, fast_share: promoModelFastShare(item.key, fastShareOf(points)), estimate: {} };
@@ -505,7 +460,7 @@
     return {
       basis: "current_standard_api_text_token_prices",
       currency: "USD",
-      catalog_as_of: "2026-09-23",
+      catalog_as_of: book.as_of,
       catalog,
       overrides: pricingOverrides,
       unpriced_models: !diagnostics || pricingOverrides["claude-auto-review"] ? [] : [{ key: "claude-auto-review", usage: scaledUsage(baseUsage, .12), events: 9, sessions: 3 }]
@@ -513,7 +468,7 @@
   }
 
   const promoUpdate = promo && params.get("update") === "available";
-  const demoUpdates = promo ? { current_version: "0.1.2", latest_version: promoUpdate ? "0.2.0" : "0.1.2", release_url: "https://github.com/zJay26/claude-usage/releases", auto_check: true, available: promoUpdate, can_install: true, phase: "idle", download_dir: "~/Downloads/claude-usage", default_download_dir: "~/Downloads/claude-usage", custom_download_dir: "", can_open_download_dir: false } : { current_version: "0.1.2-demo", latest_version: "0.1.2", release_url: "https://github.com/zJay26/claude-usage/releases", auto_check: true, available: false, can_install: false, phase: "idle", download_dir: "C:\\Users\\Demo\\Downloads\\claude-usage", default_download_dir: "C:\\Users\\Demo\\Downloads\\claude-usage", custom_download_dir: "", can_open_download_dir: false };
+  const demoUpdates = promo ? { current_version: "0.2.0", latest_version: promoUpdate ? "0.2.1" : "0.2.0", release_url: "https://github.com/zJay26/claude-usage/releases", auto_check: true, available: promoUpdate, can_install: true, phase: "idle", download_dir: "~/Downloads/claude-usage", default_download_dir: "~/Downloads/claude-usage", custom_download_dir: "", can_open_download_dir: false } : { current_version: "0.2.0-demo", latest_version: "0.2.0", release_url: "https://github.com/zJay26/claude-usage/releases", auto_check: true, available: false, can_install: false, phase: "idle", download_dir: "C:\\Users\\Demo\\Downloads\\claude-usage", default_download_dir: "C:\\Users\\Demo\\Downloads\\claude-usage", custom_download_dir: "", can_open_download_dir: false };
   async function syntheticFetch(input, init = {}) {
     const raw = typeof input === "string" ? input : input.url;
     const url = new URL(raw, root.location.href);
@@ -536,7 +491,7 @@
     ], extra_claude_homes: [], auto_discover_wsl: true, auto_start_wsl: true });
     if (endpoint === "/api/v1/sources") return jsonResponse({sources:[{id:"demo-native",label:"Windows · synthetic",path:"synthetic://windows/.claude",platform:"windows",state:"ready"},{id:"demo-wsl",label:"Ubuntu · synthetic",path:"synthetic://wsl/.claude",platform:"wsl",state:"ready"}],extra_claude_homes:[],auto_discover_wsl:true,auto_start_wsl:true});
     if (endpoint === "/api/v1/status") return jsonResponse({
-      version: "0.1.2-demo", scanning: false,
+      version: "0.2.0-demo", scanning: false,
       status: {
         machine: promo ? { id: "workstation", label: "Workstation · Windows 11", hostname: "workstation", os: "windows", arch: "amd64" } : { id: "synthetic-machine", label: "Synthetic Windows · demo", hostname: "synthetic-host", os: "windows", arch: "amd64" },
         last_scan: now.toISOString(), accounting_mode: "jsonl_only", otel_active: false,
@@ -558,21 +513,10 @@
       sources: sources.map((item) => item.key),
       projects: projects.map((item) => item.key)
     });
-    if (endpoint === "/api/v1/session-tree" && promo) {
-      const payload = withModes(sessionPayload(url), url);
-      const children = (id) => payload.items.filter((item) => item.parent_id === id);
-      const items = payload.items.filter((item) => !item.parent_id).flatMap((root) => {
-        const kids = children(root.session_id);
-        const subtree_usage = kids.reduce((sum, kid) => addUsage(sum, kid.usage), root.usage);
-        return [{ ...root, depth: 0, children: kids.length, subtree_usage }, ...kids.map((kid) => ({ ...kid, depth: 1, children: 0, subtree_usage: { ...kid.usage } }))];
-      });
-      return jsonResponse({ items, root_count: items.filter((item) => !item.depth).length, offset: 0, limit: 20 });
-    }
+    if (endpoint === "/api/v1/analytics") return jsonResponse(demoAnalysis(url));
     if (endpoint === "/api/v1/session-tree") {
-      const payload=withModes(sessionPayload(url),url);
-      const items=payload.items.map((item,index)=>({...item,depth:index%3===0?0:1,children:index%3===0?Math.min(2,payload.items.length-index-1):0,parent_id:index%3===0?"":payload.items[index-index%3].session_id,subtree_usage:{...item.usage}}));
-      items.forEach((item,index)=>{if(index%3!==0){const parent=items[index-index%3];parent.subtree_usage=addUsage(parent.subtree_usage,item.usage);}});
-      return jsonResponse({items,root_count:Math.ceil(items.length/3),offset:0,limit:20});
+      const data = demoAnalysis(url);
+      return jsonResponse({items:data.members,root_count:data.task_count,offset:0,limit:20});
     }
     if (endpoint === "/api/v1/sessions") {
       const payload = withModes(sessionPayload(url),url);
@@ -607,15 +551,204 @@
   syntheticFetch.__claudeUsageOriginal = originalFetch;
   root.fetch = syntheticFetch;
 
-  function demoExportRows(url) {
-    return withModes(sessionPayload(url),url).items.flatMap((item) => {
-      const knownRegular = Object.fromEntries(usageKeys.map(key=>[key,item.modes.regular[key]-item.modes.unknown[key]]));
-      return [["standard",knownRegular],["fast",item.modes.fast],["unknown",item.modes.unknown]].filter(([,usage])=>usage.total>0).map(([mode,usage])=>({
-        session_id:item.session_id,turn_id:item.session_id+"-"+mode,project_path:item.project_path,model:item.model,source:item.source,
-        total:usage.total,usage,service_mode:mode,service_tier:mode==="fast"?"priority":mode==="standard"?"default":"",mode_source:"synthetic",mode_assumed:mode==="unknown"
-      }));
-    });
+  // Split each synthetic session into dated events. Analysis, the task tree
+  // and downloads use this same fixture, including filtered-out ancestors.
+  const sessionIndex = new Map(sessions.map((s) => [s.session_id, s]));
+  const rootOf = (id) => sessionIndex.get(id)?.parent || id;
+  function demoExportRows(url, history = false) {
+    const { start, end } = requestedBounds(url);
+    const task = url.searchParams.get("task");
+    const rows = [];
+    for (const item of withModes(sessionPayload(url), url).items) {
+      if (task && rootOf(item.session_id) !== rootOf(task)) continue;
+      const standard = Object.fromEntries(
+        usageKeys.map((k) => [k, item.modes.regular[k] - item.modes.unknown[k]]),
+      );
+      for (const [mode, counts] of [
+        ["standard", standard],
+        ["fast", item.modes.fast],
+        ["unknown", item.modes.unknown],
+      ]) {
+        if (!counts.total) continue;
+        let latest = { ...counts };
+        for (let days = 4; days >= 0; days--) {
+          const timestamp = new Date(item.last_usage);
+          timestamp.setDate(timestamp.getDate() - days);
+          const usage = days ? scaledUsage(counts, 0.08) : latest;
+          usage.cache_write_input = usage.cache_write_5m + usage.cache_write_1h;
+          usage.total = usage.input + usage.output;
+          if (days) for (const key of usageKeys) latest[key] -= usage[key];
+          if ((!history && start && timestamp < start) || (end && timestamp >= end)) continue;
+          const id = [item.session_id, mode, days].join("-");
+          rows.push({
+            session_id: item.session_id,
+            turn_id: id,
+            id: id + ":0",
+            project_path: item.project_path,
+            model: item.model,
+            source: item.source,
+            timestamp: timestamp.toISOString(),
+            iteration_type: days === 2 ? "compaction" : "message",
+            agent_type: item.agent_type,
+            total: usage.total,
+            usage,
+            service_mode: mode,
+            service_tier: mode === "fast" ? "priority" : mode === "standard" ? "default" : "",
+            mode_source: "synthetic",
+            mode_assumed: mode === "unknown",
+            confidence: item.confidence,
+          });
+        }
+      }
+    }
+    return rows.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
   }
+
+  function demoAnalysis(url) {
+    const query = url.searchParams;
+    const weighted = query.get("cost_basis") === "claude_fast_weighted";
+    const rows = demoExportRows(url);
+    const zero = () => demoEstimate({ regular: zeroUsage(), fast: zeroUsage() }, models[0].key, weighted);
+    const groups = {
+      models: new Map(),
+      modes: new Map(),
+      strategies: new Map(),
+      roles: new Map(),
+      iterations: new Map(),
+      tasks: new Map(),
+      members: new Map(),
+    };
+    const metric = (key) => ({
+      key,
+      usage: zeroUsage(),
+      estimate: zero(),
+      events: 0,
+      gap_tokens: 0,
+      unknown_tokens: 0,
+      accelerated_tokens: 0,
+      child_tokens: 0,
+    });
+    function group(name, key) {
+      const items = groups[name];
+      if (!items.has(key)) items.set(key, metric(key));
+      return items.get(key);
+    }
+    function add(m, row, price) {
+      m.events++;
+      m.usage = addUsage(m.usage, row.usage);
+      if (row.service_mode === "unknown") m.unknown_tokens += row.total;
+      if (row.service_mode === "fast") m.accelerated_tokens += row.total;
+      if (row.confidence !== "exact") m.gap_tokens += row.total;
+      if (row.agent_type === "subagent") m.child_tokens += row.total;
+      const e = m.estimate;
+      for (const key of Object.keys(price))
+        if (key.endsWith("_usd") || key === "usd") e[key] = (Number(e[key]) + Number(price[key])).toFixed(9);
+      e.priced_tokens += price.priced_tokens;
+      e.unpriced_tokens += price.unpriced_tokens;
+      e.coverage_ratio = m.usage.total ? e.priced_tokens / m.usage.total : 0;
+      e.reasons.push(...price.reasons);
+      return m;
+    }
+    const summary = metric("total");
+    const events = rows.map((row) => {
+      const mode = row.service_mode;
+      const estimate = demoEstimate(
+        { regular: mode === "fast" ? zeroUsage() : row.usage, fast: mode === "fast" ? row.usage : zeroUsage() },
+        row.model,
+        weighted,
+      );
+      const task = group("tasks", rootOf(row.session_id));
+      task.title = sessionIndex.get(task.key)?.title;
+      for (const m of [
+        summary,
+        task,
+        group("members", row.session_id),
+        group("models", row.model),
+        group("modes", mode),
+        group("strategies", row.model + " · " + mode),
+        group("roles", row.agent_type),
+        group("iterations", row.iteration_type),
+      ])
+        add(m, row, estimate);
+      return { ...row, mode, estimate, turn: add(metric(row.turn_id), row, estimate) };
+    });
+    const result = { summary, data_revision: "demo-1", findings: [], baseline_days: 0 };
+    for (const [key, map] of Object.entries(groups))
+      result[key] = Array.from(map.values()).sort((a, b) => b.usage.total - a.usage.total);
+    const tree = [];
+    for (const task of result.tasks) {
+      const nodes = [
+        task.key,
+        ...result.members.filter((m) => sessionIndex.get(m.key)?.parent === task.key).map((m) => m.key),
+      ];
+      nodes.forEach((id, i) => {
+        const own = groups.members.get(id);
+        const member = own || metric(id);
+        const info = sessionIndex.get(id);
+        tree.push({
+          ...info,
+          ...member,
+          context_only: !own,
+          depth: i ? 1 : 0,
+          children: i ? 0 : nodes.length - 1,
+          parent_id: info.parent || "",
+          subtree_usage: i ? member.usage : task.usage,
+          subtree_estimate: i ? member.estimate : task.estimate,
+          last_usage: events.find((e) => e.session_id === id)?.timestamp,
+        });
+      });
+    }
+    result.members = tree;
+    result.task_count = result.tasks.length;
+    const offset = (key, len) => {
+      const n = Number(query.get(key));
+      return Number.isInteger(n) && n >= 0 && n < len ? n : 0;
+    };
+    result.offset = offset("offset", result.task_count);
+    result.tasks = result.tasks.slice(result.offset, result.offset + 12);
+    if (query.get("task") && rows.length) {
+      result.selected = rootOf(query.get("task"));
+      result.events_offset = offset("events_offset", events.length);
+      result.timeline = events.slice(result.events_offset, result.events_offset + 30);
+    }
+    const dayOf = (row) => dateKey(new Date(row.timestamp));
+    result.activity = [];
+    const history = demoExportRows(url, true);
+    for (const day of new Set(rows.map(dayOf))) {
+      const past = new Date(day + "T00:00:00");
+      past.setDate(past.getDate() - 7);
+      const prior = history.filter((row) => dayOf(row) < day && dayOf(row) >= dateKey(past));
+      const samples = new Set(prior.map(dayOf)).size;
+      result.baseline_days = Math.max(samples, result.baseline_days);
+
+      const today = rows.filter((row) => dayOf(row) === day);
+      const sum = (list) => list.reduce((n, row) => n + row.total, 0);
+      const value = sum(today);
+      result.activity.unshift({
+        day,
+        total: value,
+        fast: sum(today.filter((row) => row.service_mode === "fast")),
+      });
+      if (samples < 3) continue;
+      const baseline = sum(prior) / samples;
+      if (value >= 2 * baseline && value - baseline >= 10000) {
+        const driver = [...groups.tasks.values()]
+          .map((task) => {
+            const matches = (row) => rootOf(row.session_id) === task.key;
+            return {
+              kind: "task",
+              key: task.key,
+              title: task.title,
+              delta: Math.round(sum(today.filter(matches)) - sum(prior.filter(matches)) / samples),
+            };
+          })
+          .sort((a, b) => b.delta - a.delta)[0];
+        result.findings.push({ kind: "volume", day, value, baseline, samples, drivers: [driver] });
+      }
+    }
+    return result;
+  }
+
   function exportData(format, requestPath) {
     const rows = demoExportRows(new URL(requestPath || root.location.href,root.location.href));
     if (format === "csv") {

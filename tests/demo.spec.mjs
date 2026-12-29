@@ -252,3 +252,33 @@ test("task tree collapses subtask rows and stays usable on narrow screens", asyn
   await page.screenshot({path:testInfo.outputPath("task-tree-mobile-dark.png"),fullPage:true});
   expect(errors).toEqual([]);
 });
+
+test("analytics demo uses the same catalog, task membership and event totals as the download", async ({
+  page,
+}, testInfo) => {
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.goto(baseURL + "?lang=zh-CN#analytics", { waitUntil: "networkidle" });
+  await expect(page.locator(".an-score")).toBeVisible();
+  await expect(page.locator(".an-finding").first()).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("demo-analysis.png"), fullPage: true });
+  const day = page.locator("[data-an-date]").last();
+  const selected = await day.getAttribute("data-an-date");
+  await day.click();
+  await expect(page.locator(".an-kicker")).toContainText(selected);
+  await page.locator('[data-an-range="30d"]').click();
+  await expect(page.locator(".an-days")).toBeVisible();
+  await page.locator(".an-tasks [data-an-task]").first().click();
+  await expect(page.locator(".an-event").first()).toBeVisible();
+  await page.locator("#exportButton").click();
+  const url = await page.locator("#exportJson").getAttribute("href");
+  const events = JSON.parse(decodeURIComponent(url.split(",")[1]));
+  expect([...new Set(events.map((e) => e.session_id))].sort()).toEqual(["demo-session-a", "demo-session-b"]);
+  const result = await page.evaluate(async () =>
+    (await fetch("api/v1/analytics?task=demo-session-b&cost_basis=claude_fast_weighted")).json(),
+  );
+  expect(result.summary.usage.total).toEqual(events.reduce((acc, e) => acc + e.total, 0));
+  expect(result.summary.estimate.coverage_ratio).toBe(1);
+  expect(result.summary.estimate.usd).toBe(result.members[0].subtree_estimate.usd);
+  expect(errors).toEqual([]);
+});

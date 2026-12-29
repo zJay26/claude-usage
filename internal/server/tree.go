@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"net/http"
 	"sort"
 
@@ -11,6 +10,7 @@ import (
 )
 
 type taskNode struct {
+	SubtreeEstimate pricing.Estimate `json:"subtree_estimate"`
 	store.SessionRow
 	ParentID           string           `json:"parent_id,omitempty"`
 	Depth              int              `json:"depth"`
@@ -136,7 +136,7 @@ func (s *Server) handleSessionTree(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		rows, err := data.Sessions(r.Context(), filter, -1, 0)
+		ranks, err := data.SessionRanks(r.Context(), filter)
 		if err != nil {
 			return err
 		}
@@ -144,18 +144,33 @@ func (s *Server) handleSessionTree(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		nodes, children, roots := buildTaskTree(rows, metadata)
-		rootsTotal = len(roots)
-		end := min(offset+limit, len(roots))
-		if offset >= end {
+		var ids []string
+		ids, rootsTotal = rankPage(ranks, metadata, limit, offset)
+		if len(ids) == 0 {
 			return nil
 		}
+		overrides, err := s.pricingOverrides()
+		if err != nil {
+			return err
+		}
+		base, err := pricing.NewBuilderForBasis(overrides, filter.CostBasis, data.Location())
+		if err != nil {
+			return err
+		}
+		costs := metricGroups{}
+		rows, err := data.TreePage(r.Context(), filter, ids, func(e model.UsageEvent) error {
+			return costs.get(e.SessionID, base).builder.AddToSummary(e)
+		})
+		if err != nil {
+			return err
+		}
+		nodes, children, roots := buildTaskTree(rows, metadata)
 		type entry struct {
 			id    string
 			depth int
 		}
 		stack := []entry{}
-		for i := end - 1; i >= offset; i-- {
+		for i := len(roots) - 1; i >= 0; i-- {
 			stack = append(stack, entry{roots[i], 0})
 		}
 		for len(stack) > 0 {
@@ -169,7 +184,7 @@ func (s *Server) handleSessionTree(w http.ResponseWriter, r *http.Request) {
 				stack = append(stack, entry{children[e.id][i], e.depth + 1})
 			}
 		}
-		return s.priceTree(r.Context(), data, filter, items)
+		return priceTree(items, costs, base)
 	})
 	if err != nil {
 		writeError(w, err)
@@ -178,28 +193,18 @@ func (s *Server) handleSessionTree(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "root_count": rootsTotal, "offset": offset, "limit": limit, "data_revision": revision})
 }
 
-func (s *Server) priceTree(ctx context.Context, data *store.Store, filter model.Filter, items []taskNode) error {
-	overrides, err := s.pricingOverrides()
-	if err != nil {
-		return err
+func priceTree(items []taskNode, costs metricGroups, base *pricing.Builder) error {
+	for i := range items {
+		items[i].Estimate = costs.get(items[i].SessionID, base).builder.Summary()
 	}
-	for start := 0; start < len(items); start += 500 {
-		end := min(start+500, len(items))
-		builders := map[string]*pricing.Builder{}
-		ids := []string{}
-		for _, item := range items[start:end] {
-			b, err := pricing.NewBuilderForBasis(overrides, filter.CostBasis, data.Location())
-			if err != nil {
+	for i := len(items) - 1; i >= 0; i-- {
+		item := &items[i]
+		own := costs[item.SessionID].builder
+		item.SubtreeEstimate = own.Summary()
+		if item.ParentID != "" {
+			if err := costs[item.ParentID].builder.MergeSummary(own); err != nil {
 				return err
 			}
-			builders[item.SessionID] = b
-			ids = append(ids, item.SessionID)
-		}
-		if err := data.WalkSessionPricingAggregates(ctx, filter, ids, func(event model.UsageEvent) error { return builders[event.SessionID].Add(event) }); err != nil {
-			return err
-		}
-		for i := start; i < end; i++ {
-			items[i].Estimate = builders[items[i].SessionID].Report().Summary
 		}
 	}
 	return nil

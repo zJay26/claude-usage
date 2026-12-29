@@ -96,6 +96,7 @@ func (u TokenUsage) String() string {
 }
 
 type UsageEvent struct {
+	PricingInput  int64    `json:"-"` // Input per iteration for homogeneous pricing rollups only.
 	Sources       []string `json:"sources,omitempty"`
 	IterationType string   `json:"iteration_type,omitempty"`
 	ServiceMode
@@ -157,20 +158,21 @@ type Warning struct {
 }
 
 type Filter struct {
-	Homes      []string `json:"homes,omitempty"`
-	Mode       string
-	CostBasis  string
-	Since      time.Time
-	Until      time.Time
-	SinceDate  string
-	UntilDate  string
-	Model      string
-	Source     string
-	AgentType  string
-	Project    string
-	SessionID  string
-	Search     string
-	Confidence string
+	SessionScope string   `json:"-"`
+	Homes        []string `json:"homes,omitempty"`
+	Mode         string
+	CostBasis    string
+	Since        time.Time
+	Until        time.Time
+	SinceDate    string
+	UntilDate    string
+	Model        string
+	Source       string
+	AgentType    string
+	Project      string
+	SessionID    string
+	Search       string
+	Confidence   string
 }
 
 type Summary struct {

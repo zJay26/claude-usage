@@ -138,7 +138,7 @@ func (s *Server) cachedSessionEstimates(ctx context.Context, queryKey sessionQue
 		if builder == nil {
 			return nil
 		}
-		return builder.Add(event)
+		return builder.AddToSummary(event)
 	}); err != nil {
 		return nil, false, err
 	}
@@ -146,7 +146,7 @@ func (s *Server) cachedSessionEstimates(ctx context.Context, queryKey sessionQue
 	for _, item := range items {
 		estimates = append(estimates, sessionEstimateResponseItem{
 			SessionID: item.SessionID,
-			Estimate:  builders[item.SessionID].Report().Summary,
+			Estimate:  builders[item.SessionID].Summary(),
 		})
 	}
 	s.sessionEstimateCache.put(cacheKey, estimates)

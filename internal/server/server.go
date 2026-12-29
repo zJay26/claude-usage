@@ -39,6 +39,7 @@ type Server struct {
 	LoadPricingOverrides func() (map[string]pricing.Override, error)
 	SavePricingOverrides func(map[string]pricing.Override) error
 
+	dashboardCache       boundedCache[dashboardKey, []byte]
 	scanMu               sync.Mutex
 	pricingMu            sync.Mutex
 	dimensionMu          sync.Mutex
@@ -67,15 +68,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/status", s.handleStatus)
 	mux.HandleFunc("/api/v1/updates", s.handleUpdates)
 	mux.HandleFunc("/api/v1/updates/", s.handleUpdates)
-	mux.HandleFunc("/api/v1/summary", s.handleSummary)
-	mux.HandleFunc("/api/v1/timeseries", s.handleTimeseries)
-	mux.HandleFunc("/api/v1/breakdown", s.handleBreakdown)
+	mux.HandleFunc("/api/v1/analytics", s.dashboard(true, (*Server).handleAnalytics))
+	mux.HandleFunc("/api/v1/summary", s.dashboard(false, (*Server).handleSummary))
+	mux.HandleFunc("/api/v1/timeseries", s.dashboard(false, (*Server).handleTimeseries))
+	mux.HandleFunc("/api/v1/breakdown", s.dashboard(false, (*Server).handleBreakdown))
 	mux.HandleFunc("/api/v1/dimensions", s.handleDimensions)
-	mux.HandleFunc("/api/v1/session-tree", s.handleSessionTree)
+	mux.HandleFunc("/api/v1/session-tree", s.dashboard(true, (*Server).handleSessionTree))
 	mux.HandleFunc("/api/v1/sessions", s.handleSessions)
 	mux.HandleFunc("/api/v1/session-estimates", s.handleSessionEstimates)
 	mux.HandleFunc("/api/v1/warnings", s.handleWarnings)
-	mux.HandleFunc("/api/v1/cost-estimate", s.handleCostEstimate)
+	mux.HandleFunc("/api/v1/cost-estimate", s.dashboard(true, (*Server).handleCostEstimate))
 	mux.HandleFunc("/api/v1/pricing", s.handlePricing)
 	mux.HandleFunc("/api/v1/pricing/overrides", s.handlePricingOverrides)
 	mux.HandleFunc("/api/v1/rescan", s.handleRescan)
@@ -506,6 +508,43 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if task := r.URL.Query().Get("task"); task != "" {
+		err = s.Store.ReadSnapshot(r.Context(), func(data *store.Store) error {
+			ranks, err := data.SessionRanks(r.Context(), filter)
+			if err != nil {
+				return err
+			}
+			meta, err := data.SessionRelationships(r.Context())
+			if err != nil {
+				return err
+			}
+			roots := resolveRoots(ranks, meta)
+			root, ok := roots[task]
+			if !ok {
+				root, ok = roots[store.SessionKey(task)]
+			}
+			if !ok {
+				http.Error(w, "No matching task", http.StatusNotFound)
+				return nil
+			}
+			var ids []string
+			for id := range ranks {
+				if roots[id] == root {
+					ids = append(ids, id)
+				}
+			}
+			(&Server{Store: data}).streamExport(w, r, store.SessionScope(filter, ids))
+			return nil
+		})
+		if err != nil {
+			writeError(w, err)
+		}
+		return
+	}
+	s.streamExport(w, r, filter)
+}
+func (s *Server) streamExport(w http.ResponseWriter, r *http.Request, filter model.Filter) {
+	var err error
 	format := strings.ToLower(r.URL.Query().Get("format"))
 	if format == "" {
 		format = "json"
@@ -577,7 +616,7 @@ func (s *Server) forEachEvent(ctx context.Context, filter model.Filter, fn func(
 }
 
 func (s *Server) forEachPricingEvent(ctx context.Context, filter model.Filter, fn func(model.UsageEvent) error) error {
-	return s.Store.WalkPricingAggregates(ctx, filter, fn)
+	return s.Store.WalkDailyPricing(ctx, filter, fn)
 }
 
 func compactText(value string, limit int) string {

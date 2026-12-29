@@ -300,6 +300,9 @@ func readProjectedRecord(r *bufio.Reader, limit int) ([]byte, int64, bool, error
 	if !p.complete {
 		for {
 			b, e := p.read()
+			if e != nil && !errors.Is(e, io.EOF) {
+				return nil, p.n, false, e
+			}
 			if e != nil {
 				break
 			}

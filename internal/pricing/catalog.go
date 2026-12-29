@@ -9,9 +9,8 @@ import (
 )
 
 const (
-	CatalogAsOf = "2026-09-23"
-	Currency    = "USD"
-	Basis       = "current_standard_api_text_token_prices"
+	Currency = "USD"
+	Basis    = "current_standard_api_text_token_prices"
 )
 
 type Override struct {
@@ -24,6 +23,10 @@ type Override struct {
 }
 
 type CatalogEntry struct {
+	FastMultiplier               int64    `json:"fast_multiplier,omitempty"`
+	LongAbove                    int64    `json:"long_above,omitempty"`
+	LongMultiplier               int64    `json:"long_multiplier,omitempty"`
+	Legacy                       bool     `json:"legacy,omitempty"`
 	CacheWrite1hUSDPerMillion    string   `json:"cache_write_1h_usd_per_million,omitempty"`
 	Model                        string   `json:"model"`
 	DisplayName                  string   `json:"display_name"`
@@ -48,27 +51,6 @@ type ResolvedRate struct {
 	OutputNanoPerToken       int64
 }
 
-var builtInCatalog = []CatalogEntry{
-	{Model: "claude-fable-5-1", DisplayName: "Claude Fable 5.1", SnapshotPatterns: []string{"claude-fable-5-1-YYYYMMDD"}, InputUSDPerMillion: "10", CachedInputUSDPerMillion: "0.25", CacheWriteInputUSDPerMillion: "12.5", CacheWrite1hUSDPerMillion: "20", OutputUSDPerMillion: "50", Source: "https://platform.claude.com/docs/en/about-claude/pricing"},
-	{Model: "claude-mythos-5-1", DisplayName: "Claude Mythos 5.1", SnapshotPatterns: []string{"claude-mythos-5-1-YYYYMMDD"}, InputUSDPerMillion: "10", CachedInputUSDPerMillion: "0.25", CacheWriteInputUSDPerMillion: "12.5", CacheWrite1hUSDPerMillion: "20", OutputUSDPerMillion: "50", Source: "https://platform.claude.com/docs/en/about-claude/pricing"},
-	{Model: "claude-fable-5", DisplayName: "Claude Fable 5", SnapshotPatterns: []string{"claude-fable-5-YYYYMMDD"}, InputUSDPerMillion: "10", CachedInputUSDPerMillion: "1", CacheWriteInputUSDPerMillion: "12.5", CacheWrite1hUSDPerMillion: "20", OutputUSDPerMillion: "50", Source: "https://platform.claude.com/docs/en/about-claude/pricing"},
-	{Model: "claude-mythos-5", DisplayName: "Claude Mythos 5", SnapshotPatterns: []string{"claude-mythos-5-YYYYMMDD"}, InputUSDPerMillion: "10", CachedInputUSDPerMillion: "1", CacheWriteInputUSDPerMillion: "12.5", CacheWrite1hUSDPerMillion: "20", OutputUSDPerMillion: "50", Source: "https://platform.claude.com/docs/en/about-claude/pricing"},
-	{Model: "claude-opus-5-5", DisplayName: "Claude Opus 5.5", SnapshotPatterns: []string{"claude-opus-5-5-YYYYMMDD"}, InputUSDPerMillion: "4", CachedInputUSDPerMillion: "0.2", CacheWriteInputUSDPerMillion: "5", CacheWrite1hUSDPerMillion: "8", OutputUSDPerMillion: "20", Source: "https://platform.claude.com/docs/en/about-claude/pricing"},
-	{Model: "claude-opus-5", DisplayName: "Claude Opus 5", SnapshotPatterns: []string{"claude-opus-5-YYYYMMDD"}, InputUSDPerMillion: "5", CachedInputUSDPerMillion: "0.5", CacheWriteInputUSDPerMillion: "6.25", CacheWrite1hUSDPerMillion: "10", OutputUSDPerMillion: "25", Source: "https://platform.claude.com/docs/en/about-claude/pricing"},
-	{Model: "claude-opus-4-8", DisplayName: "Claude Opus 4.8", SnapshotPatterns: []string{"claude-opus-4-8-YYYYMMDD"}, InputUSDPerMillion: "5", CachedInputUSDPerMillion: "0.5", CacheWriteInputUSDPerMillion: "6.25", CacheWrite1hUSDPerMillion: "10", OutputUSDPerMillion: "25", Source: "https://platform.claude.com/docs/en/about-claude/pricing"},
-	{Model: "claude-opus-4-7", DisplayName: "Claude Opus 4.7", SnapshotPatterns: []string{"claude-opus-4-7-YYYYMMDD"}, InputUSDPerMillion: "5", CachedInputUSDPerMillion: "0.5", CacheWriteInputUSDPerMillion: "6.25", CacheWrite1hUSDPerMillion: "10", OutputUSDPerMillion: "25", Source: "https://platform.claude.com/docs/en/about-claude/pricing"},
-	{Model: "claude-opus-4-6", DisplayName: "Claude Opus 4.6", SnapshotPatterns: []string{"claude-opus-4-6-YYYYMMDD"}, InputUSDPerMillion: "5", CachedInputUSDPerMillion: "0.5", CacheWriteInputUSDPerMillion: "6.25", CacheWrite1hUSDPerMillion: "10", OutputUSDPerMillion: "25", Source: "https://platform.claude.com/docs/en/about-claude/pricing"},
-	{Model: "claude-opus-4-5", DisplayName: "Claude Opus 4.5", SnapshotPatterns: []string{"claude-opus-4-5-YYYYMMDD"}, InputUSDPerMillion: "5", CachedInputUSDPerMillion: "0.5", CacheWriteInputUSDPerMillion: "6.25", CacheWrite1hUSDPerMillion: "10", OutputUSDPerMillion: "25", Source: "https://platform.claude.com/docs/en/about-claude/pricing"},
-	{Model: "claude-opus-4-1", DisplayName: "Claude Opus 4.1", SnapshotPatterns: []string{"claude-opus-4-1-YYYYMMDD"}, InputUSDPerMillion: "15", CachedInputUSDPerMillion: "1.5", CacheWriteInputUSDPerMillion: "18.75", CacheWrite1hUSDPerMillion: "30", OutputUSDPerMillion: "75", Source: "https://platform.claude.com/docs/en/about-claude/pricing"},
-	{Model: "claude-opus-4", DisplayName: "Claude Opus 4", SnapshotPatterns: []string{"claude-opus-4-YYYYMMDD"}, InputUSDPerMillion: "15", CachedInputUSDPerMillion: "1.5", CacheWriteInputUSDPerMillion: "18.75", CacheWrite1hUSDPerMillion: "30", OutputUSDPerMillion: "75", Source: "https://platform.claude.com/docs/en/about-claude/pricing"},
-	{Model: "claude-sonnet-5", DisplayName: "Claude Sonnet 5", SnapshotPatterns: []string{"claude-sonnet-5-YYYYMMDD"}, InputUSDPerMillion: "2", CachedInputUSDPerMillion: "0.2", CacheWriteInputUSDPerMillion: "2.5", CacheWrite1hUSDPerMillion: "4", OutputUSDPerMillion: "10", Source: "https://platform.claude.com/docs/en/about-claude/pricing"},
-	{Model: "claude-sonnet-4-6", DisplayName: "Claude Sonnet 4.6", SnapshotPatterns: []string{"claude-sonnet-4-6-YYYYMMDD"}, InputUSDPerMillion: "3", CachedInputUSDPerMillion: "0.3", CacheWriteInputUSDPerMillion: "3.75", CacheWrite1hUSDPerMillion: "6", OutputUSDPerMillion: "15", Source: "https://platform.claude.com/docs/en/about-claude/pricing"},
-	{Model: "claude-sonnet-4-5", DisplayName: "Claude Sonnet 4.5", SnapshotPatterns: []string{"claude-sonnet-4-5-YYYYMMDD"}, InputUSDPerMillion: "3", CachedInputUSDPerMillion: "0.3", CacheWriteInputUSDPerMillion: "3.75", CacheWrite1hUSDPerMillion: "6", OutputUSDPerMillion: "15", Source: "https://platform.claude.com/docs/en/about-claude/pricing"},
-	{Model: "claude-sonnet-4", DisplayName: "Claude Sonnet 4", SnapshotPatterns: []string{"claude-sonnet-4-YYYYMMDD"}, InputUSDPerMillion: "3", CachedInputUSDPerMillion: "0.3", CacheWriteInputUSDPerMillion: "3.75", CacheWrite1hUSDPerMillion: "6", OutputUSDPerMillion: "15", Source: "https://platform.claude.com/docs/en/about-claude/pricing"},
-	{Model: "claude-haiku-4-5", DisplayName: "Claude Haiku 4.5", SnapshotPatterns: []string{"claude-haiku-4-5-YYYYMMDD"}, InputUSDPerMillion: "1", CachedInputUSDPerMillion: "0.1", CacheWriteInputUSDPerMillion: "1.25", CacheWrite1hUSDPerMillion: "2", OutputUSDPerMillion: "5", Source: "https://platform.claude.com/docs/en/about-claude/pricing"},
-	{Model: "claude-3-5-haiku", DisplayName: "Claude Haiku 3.5", SnapshotPatterns: []string{"claude-3-5-haiku-YYYYMMDD"}, InputUSDPerMillion: "0.8", CachedInputUSDPerMillion: "0.08", CacheWriteInputUSDPerMillion: "1", CacheWrite1hUSDPerMillion: "1.6", OutputUSDPerMillion: "4", Source: "https://platform.claude.com/docs/en/about-claude/pricing"},
-}
-
 func Catalog() []CatalogEntry {
 	out := make([]CatalogEntry, len(builtInCatalog))
 	copy(out, builtInCatalog)
@@ -85,7 +67,7 @@ func NormalizeOverrides(input map[string]Override) (map[string]Override, error) 
 	}
 	out := make(map[string]Override, len(input))
 	for rawModel, raw := range input {
-		model := strings.ToLower(strings.TrimSpace(rawModel))
+		model := NormalizeModel(rawModel)
 		if model == "" || len(model) > 200 || strings.ContainsAny(model, "\x00\r\n") {
 			return nil, fmt.Errorf("无效定价覆写模型 %q", rawModel)
 		}
@@ -138,7 +120,7 @@ func Resolve(model string, overrides map[string]Override) (ResolvedRate, bool, e
 			if !found {
 				return ResolvedRate{}, false, fmt.Errorf("alias_of %q 不再存在", override.AliasOf)
 			}
-			rate, err := resolvedFromEntry(requested, entry)
+			rate, err := book.rate(requested, entry.Model)
 			rate.Custom = true
 			return rate, true, err
 		}
@@ -149,19 +131,20 @@ func Resolve(model string, overrides map[string]Override) (ResolvedRate, bool, e
 	if !ok {
 		return ResolvedRate{}, false, nil
 	}
-	rate, err := resolvedFromEntry(requested, entry)
+	rate, err := book.rate(requested, entry.Model)
 	return rate, true, err
 }
 
 func resolveBuiltIn(model string) (CatalogEntry, bool) {
 	model = NormalizeModel(model)
-	for _, entry := range builtInCatalog {
-		if modelMatches(model, entry.Model) {
-			return entry, true
-		}
-		for _, alias := range entry.Aliases {
-			if modelMatches(model, alias) {
-				return entry, true
+	if i, ok := book.ids[model]; ok {
+		return builtInCatalog[i], true
+	}
+	for _, n := range []int{8, 10} {
+		if len(model) > n+1 && model[len(model)-n-1] == '-' {
+			base := model[:len(model)-n-1]
+			if i, ok := book.ids[base]; ok && modelMatches(model, base) {
+				return builtInCatalog[i], true
 			}
 		}
 	}
@@ -301,11 +284,17 @@ var providerVersion = regexp.MustCompile("-v[0-9]+(:[0-9]+)?$")
 var claudeName = regexp.MustCompile("^claude-[a-z0-9][a-z0-9.-]*$")
 
 func NormalizeModel(value string) string {
+	if _, ok := book.ids[value]; ok {
+		return value
+	}
 	value = strings.ToLower(strings.TrimSpace(value))
 	for _, prefix := range []string{"us.anthropic.", "eu.anthropic.", "apac.anthropic.", "global.anthropic.", "anthropic."} {
 		value = strings.TrimPrefix(value, prefix)
 	}
 	value = strings.ReplaceAll(value, "@", "-")
-	return providerVersion.ReplaceAllString(value, "")
+	if strings.Contains(value, "-v") {
+		return providerVersion.ReplaceAllString(value, "")
+	}
+	return value
 }
 func IsClaudeModel(value string) bool { return claudeName.MatchString(NormalizeModel(value)) }

@@ -18,3 +18,11 @@ Playwright covers overview, calendar/hour drilldown, details/search/task trees, 
 | Linux arm64 | Cross-compilation; no native arm64 Linux execution claimed |
 
 CI and release run results remain the authoritative evidence for each commit. Release verification downloads all six binaries and `SHA256SUMS`, compares every hash and checks Windows version, isolated startup and update lookup. Local validation does not install claude-usage or enable startup on the development computer.
+
+## v0.2.0
+
+The upgrade run used isolated synthetic homes. Local checks comprised 87 top-level Go tests (126 including subtests), `go vet ./...`, `go test -race -count=1 ./...`, 32 Playwright cases and builds of all six binaries with checksum verification. The native macOS lifecycle jobs run separately on GitHub Actions. Current release results are available in the [workflow history](https://github.com/zJay26/claude-usage/actions).
+
+The old executable was downloaded from the v0.1.2 release and checked against its published digest. An isolated ledger of 1,800 requests was opened with v0.2.0 in a different environment timezone. The test compared the full CLI summary, 432,000 tokens, event IDs, dates, machine metadata and cursor fingerprints. It then appended one request, verified a successful rebuild, removed the synthetic source and verified rejection without history loss. SQLite integrity checks passed.
+
+The new fixtures exercise pricing boundaries and overrides, duplicate and conflicting identities, per-iteration mode and cache rates, subagent attribution, filtered ancestors, late classification, replay cancellation and concurrent updates. HTTP and browser tests check scoped exports, cache invalidation, anomaly baselines, event pagination across a 33-iteration request, malformed pricing responses, keyboard navigation and narrow layouts. [Performance methodology](performance.md) describes the measured scope.

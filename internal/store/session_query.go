@@ -6,7 +6,7 @@ import "strings"
 // once per session. Never join titles and paths to every event before grouping.
 func sessionRowsSQL(where string) string {
 	columns := []string{"input_tokens", "cached_input_tokens", "cache_write_input_tokens", "cache_write_5m", "cache_write_1h", "output_tokens", "reasoning_output_tokens", "total_tokens"}
-	aggregates := []string{"e.session_id", "COUNT(*) event_count", "MAX(e.usage_at) last_usage",
+	aggregates := []string{"e.session_id", "json_group_array(DISTINCT e.model) models", "COUNT(*) event_count", "MAX(e.usage_at) last_usage",
 		`CASE WHEN MAX(e.confidence='aggregate_only')=1 THEN 'aggregate_only' WHEN MAX(e.confidence='gap_fallback')=1 THEN 'gap_fallback' ELSE MAX(e.confidence) END confidence`}
 	for _, c := range []string{"claude_home", "thread_title", "project_path", "model", "source", "agent_type"} {
 		aggregates = append(aggregates, "MAX(e."+c+") "+c)
@@ -20,7 +20,7 @@ func sessionRowsSQL(where string) string {
 	for _, mode := range []string{"fast", "unknown"} {
 		for _, c := range columns {
 			name := mode + "_" + c
-			aggregates = append(aggregates, "SUM(CASE WHEN e.service_mode='"+mode+"' THEN e."+c+" ELSE 0 END) "+name)
+			aggregates = append(aggregates, modeSum(c, mode)+" "+name)
 			values = append(values, "a."+name)
 		}
 	}
@@ -28,12 +28,12 @@ func sessionRowsSQL(where string) string {
 		SELECT e.session_id,MAX(e.usage_at) last_usage FROM usage_events e WHERE ` + where + `
 		GROUP BY e.session_id ORDER BY last_usage DESC,e.session_id LIMIT ? OFFSET ?
 	), totals AS (
-		SELECT ` + strings.Join(aggregates, ",") + ` FROM usage_events e
-		JOIN page p ON p.session_id=e.session_id WHERE ` + where + ` GROUP BY e.session_id
-	) SELECT COALESCE(NULLIF(a.session_id,''),'jsonl-unknown'),
+		SELECT ` + strings.Join(aggregates, ",") + ` FROM page p CROSS JOIN usage_events e
+		WHERE p.session_id=e.session_id AND ` + where + ` GROUP BY e.session_id
+	) SELECT a.session_id,
 		COALESCE(s.rollout_path,''),COALESCE(NULLIF(s.claude_home,''),a.claude_home,''),
 		COALESCE(NULLIF(s.title,''),a.thread_title,''),COALESCE(NULLIF(s.project_path,''),a.project_path,''),
-		COALESCE(NULLIF(s.model,''),a.model,''),COALESCE(NULLIF(s.source,''),a.source,''),
+		COALESCE(a.model,''),a.models,COALESCE(NULLIF(s.source,''),a.source,''),
 		COALESCE(s.thread_source,''),COALESCE(NULLIF(s.agent_type,''),a.agent_type,'main'),
 		COALESCE(s.cli_version,''),COALESCE(s.tokens_used,0),COALESCE(s.created_at,0),COALESCE(s.updated_at,0),COALESCE(s.archived,0),
 		` + strings.Join(values, ",") + ` FROM totals a LEFT JOIN sessions s ON s.session_id=a.session_id ORDER BY a.last_usage DESC,a.session_id`

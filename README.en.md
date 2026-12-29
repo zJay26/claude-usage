@@ -26,7 +26,15 @@ Overview → a 90-minute range → hourly drilldown → daily calendar → proje
 
 [Try the interactive demo](https://zjay26.github.io/claude-usage/?lang=en) · [Full-resolution video](docs/media/claude-usage-demo-en.mp4) · [Promo film](docs/media/claude-usage-promo-en.mp4) ([vertical](docs/media/claude-usage-promo-en-vertical.mp4)) · [Recording notes](docs/media/README.md)
 
-> A 106-second tour across 14 chapters, recorded directly from the current dashboard using synthetic data at original speed. A smooth pointer, gradual search input, and reading pauses make each step visible. The online demo does not read local files, set cookies, or collect usage data.
+> A 106-second tour across 14 chapters, recorded from the v0.1 dashboard using synthetic data at original speed. A smooth pointer, gradual search input, and reading pauses make each step visible. The online demo does not read local files, set cookies, or collect usage data.
+
+## v0.2.0 · Explore task costs
+
+Open the [Analysis demo](https://zjay26.github.io/claude-usage/?lang=en#analytics) or choose **Analyze** on a session. Compare each task's own cost with its inclusive cost, then inspect request and iteration details. Compare models, speeds, model and speed pairs, agent roles, iteration types or tasks. Incomplete pricing is marked explicitly.
+
+The anomaly panel compares active days in the preceding seven calendar days. Pick a bar or a contributing task to investigate spikes, cache drops and changes in Fast or delegated usage. Contributors overlap across dimensions. They show associations and cannot establish causation.
+
+[Release notes](docs/releases/v0.2.0.md) · [Benchmarks](docs/performance.md) · [Price catalog](internal/pricing/catalog.json)
 
 ## Quick start
 
@@ -139,11 +147,13 @@ One binary, with no Node.js, database service, account sign-in or API key needed
 
 The dashboard includes overview/daily/details views, minute ranges, calendars and hourly drilldowns, model/project/task breakdowns, search, combined filters, task trees, JSON/CSV exports, English/Chinese, light/dark themes, font and density settings, reduced motion and mobile layouts.
 
+**Review rewritten files before approving a rebuild.** The scanner replays into a temporary ledger, validates it and replaces the live history in one transaction. Approved rewrites or truncations may reduce totals. Missing history elsewhere, unreadable or conflicting records, or a concurrent ledger change stop replacement. Normal upgrades do not require a rebuild.
+
 ### Estimated cost
 
-Costs are **token-equivalent estimates at current public API prices**. They are neither subscription deductions nor actual bills, and do not reconstruct historical pricing. The bundled catalog was checked on **2026-09-23** and includes Opus 5.5 and Sonnet 5.
+Costs are **token-equivalent estimates at current public API prices**. They are neither subscription deductions nor actual bills, and do not reconstruct historical pricing. The bundled catalog was checked on **2026-12-29** and includes Opus 5.6, Sonnet 5.6 and Haiku 5.5.
 
-Uncached input, cache reads, both write lifetimes and output use separate rates and fixed-point nanodollars. Explicit Fast usage follows supported official Fast rates. Unknown models, unknown cache lifetimes and unavailable legacy long-context tiers remain visible as unpriced tokens. Newer models use current full-context rates; legacy Sonnet 4/4.5 requests over 200K are not assigned obsolete historical prices. Local custom prices and aliases apply at query time.
+Uncached input, cache reads, both write lifetimes and output use separate rates and fixed-point nanodollars. Explicit Fast usage follows supported official Fast rates. Unknown models, unknown cache lifetimes and unavailable legacy long-context tiers remain visible as unpriced tokens. Haiku 5.5 uses a higher tier above 100,000 input tokens per iteration, including cache reads and writes. Legacy Sonnet 4/4.5 requests over 200K are not assigned obsolete historical prices. Local custom prices and aliases apply at query time.
 
 Sources: [official pricing](https://platform.claude.com/docs/en/about-claude/pricing), [prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching), [iteration accounting](https://platform.claude.com/docs/en/about-claude/models/optimizing-for-cost-and-intelligence).
 
@@ -171,6 +181,8 @@ Run `go test ./...`, `go vet ./...`, then `go build -trimpath -o claude-usage ./
 `npm run build:icons` exports browser, touch and README images from the canonical SVG. `npm run build:demo` generates the synthetic-only static demo. With FFmpeg installed, `npm run capture:media` records Chinese/English GIFs, MP4 videos, screenshots and chapter audit files, and `npm run capture:promo` renders the promo film. `npm run capture:screenshots` captures still images separately. Build scripts produce Windows/Linux/macOS binaries for amd64/arm64. CI includes Linux race checks and native macOS installation, restart and uninstallation tests.
 
 Existing `/api/v1` query, pricing, export, rescan and update APIs remain available. `GET/PUT /api/v1/sources` manages discovery and directories. Repeat `home=...` for source unions. Other filters include `since`, `until`, `date`, `model`, `project`, `source`, `agent_type`, `mode`, `session_id` and `q`. Dashboard pricing uses `cost_basis=claude_fast_weighted`; `current_standard_api_text_token_prices` provides the compatible Standard comparison. Exports include cache lifetimes, iteration types and source associations, without estimated charges. See [accounting](docs/accounting.md) and [validation](docs/validation.md).
+
+Use `GET /api/v1/analytics` for task metrics and comparisons. Set `task` to inspect a tree, `offset` for the task page and `events_offset` for the timeline. The export endpoint also accepts `task` and respects active filters.
 
 ## Attribution
 
